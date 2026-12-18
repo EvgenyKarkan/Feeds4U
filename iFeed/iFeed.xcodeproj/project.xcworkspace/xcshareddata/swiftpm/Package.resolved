@@ -51,8 +51,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/fetch-rewards/swift-locking.git",
       "state" : {
-        "revision" : "2e3a5fbf738cdaab9c21cea01a12b6c7b05afbc9",
-        "version" : "0.2.0"
+        "revision" : "18fa3224ac1c0e4820baaa94ea11ee03ca8d480d",
+        "version" : "0.3.0"
       }
     },
     {
@@ -60,8 +60,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/fetch-rewards/swift-mocking.git",
       "state" : {
-        "revision" : "232b99b4c72a2fae7264745925fcc1269b4de0d4",
-        "version" : "0.4.1"
+        "revision" : "66540aac2618d944ab8428e5c422ab60e0987d7e",
+        "version" : "0.5.0"
       }
     },
     {
@@ -69,8 +69,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/swiftlang/swift-syntax.git",
       "state" : {
-        "revision" : "cb53fa1bd3219b0b23ded7dfdd3b2baff266fd25",
-        "version" : "600.0.0"
+        "revision" : "050f1a346fbbac0ca2cfb15a95274f7bd1cf0ccf",
+        "version" : "604.0.0"
       }
     },
     {
@@ -78,8 +78,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/fetch-rewards/SwiftSyntaxSugar.git",
       "state" : {
-        "revision" : "0ba74009501ef51b21b4b6e7999507a40f6e54b9",
-        "version" : "0.1.1"
+        "revision" : "9e222608b20aa58ddcdac2baf4abebc0b4f50bb6",
+        "version" : "0.2.0"
       }
     }
   ],
