@@ -28,6 +28,27 @@ protocol DIContainerProtocol: FeedsDependencies, FeedItemsDependencies, ExploreF
 @MainActor
 final class DIContainer: SharedInstancesContainer {
 
+    /// Creates the storage that ``storage()`` shares within this container.
+    private let makeStorage: @MainActor () -> any StorageProtocol
+
+    /// - Parameter makeStorage: Creates the storage, called at most once per
+    ///   container. Injectable so tests can wire a mock instead of opening the
+    ///   real on-disk store. Defaults to ``makeDefaultStorage()``.
+    init(makeStorage: @escaping @MainActor () -> any StorageProtocol = DIContainer.makeDefaultStorage) {
+        self.makeStorage = makeStorage
+        super.init()
+    }
+
+    /// The app's storage: the UI-test store override in DEBUG UI-test runs,
+    /// otherwise the Core Data store on disk.
+    static func makeDefaultStorage() -> any StorageProtocol {
+        #if DEBUG
+        if let override = UITestSupport.storageOverride {
+            return override
+        }
+        #endif
+        return CoreDataManager()
+    }
 }
 
 // MARK: - DIContainerProtocol
@@ -72,14 +93,10 @@ extension DIContainer: DIContainerProtocol {
         }
     }
 
+    /// Shared: every module must read and write the same store.
     func storage() -> any StorageProtocol {
-        #if DEBUG
-        if let override = UITestSupport.storageOverride {
-            return override
-        }
-        #endif
         return shared {
-            return CoreDataManager()
+            return makeStorage()
         }
     }
 

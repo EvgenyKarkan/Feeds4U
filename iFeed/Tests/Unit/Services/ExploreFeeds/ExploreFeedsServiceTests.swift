@@ -646,6 +646,41 @@ final class ExploreFeedsServiceTests {
         }
     }
 
+    // MARK: - Error Descriptions
+
+    @Test("ExploreFeedsError cases map to their localized messages")
+    func testErrorDescriptions() {
+        // Given
+        let expectedMessages: [(error: ExploreFeedsError, key: String)] = [
+            (.invalidURL, LocalizableKeys.Errors.invalidURL),
+            (.dataDecoding, LocalizableKeys.Errors.dataDecoding),
+            (.cloudflareBlocked, LocalizableKeys.Errors.cloudflareBlocked)
+        ]
+
+        for (error, key) in expectedMessages {
+            // When
+            let description = error.errorDescription
+
+            // Then — the translated text, not the raw localization key.
+            #expect(description == String.localized(key: key))
+            #expect(description != key)
+        }
+    }
+
+    @Test("ExploreFeedsError.endpoint includes the underlying error message")
+    func testEndpointErrorDescription() throws {
+        // Given
+        let underlying = URLError(.notConnectedToInternet)
+        let error = ExploreFeedsError.endpoint(underlying)
+
+        // When
+        let description = try #require(error.errorDescription)
+
+        // Then
+        #expect(description.contains(underlying.localizedDescription))
+        #expect(description != LocalizableKeys.Errors.service)
+    }
+
     // MARK: - Performance Tests
 
     @Test("Multiple concurrent requests complete successfully")

@@ -14,15 +14,66 @@ import Foundation
 /// (memoised per container) and which are handed out fresh, plus the concrete
 /// types produced on the production path.
 ///
-/// `storage()` / `localSearch()` are intentionally not exercised: they build the
-/// real `CoreDataManager` (touching the on-disk store), and the DEBUG override
-/// branch is only reachable through the UI-test bootstrap, which mutates global
+/// The container under test is built with a mock storage factory, so
+/// `storage()` / `localSearch()` never open the real on-disk Core Data store.
+/// The DEBUG UI-test override branches are not exercised: they are only
+/// reachable through the UI-test bootstrap, which mutates global
 /// `UITestSupport` state and is unsafe to trigger from parallel unit tests.
 @Suite("DIContainer Tests")
 @MainActor
 struct DIContainerTests {
 
-    private let sut = DIContainer()
+    private let storage = StorageProtocolMock()
+    private let sut: DIContainer
+
+    init() {
+        let storage = storage
+        sut = DIContainer(makeStorage: { storage })
+    }
+
+    // MARK: - storage (shared)
+
+    @Test("storage returns the injected storage")
+    func storageReturnsInjectedStorage() {
+        // When
+        let result = sut.storage()
+
+        // Then
+        #expect(result as AnyObject === storage)
+    }
+
+    @Test("storage creates the storage once per container")
+    func storageIsCreatedOnce() {
+        // Given
+        var factoryCallCount = 0
+        let storage = storage
+        let container = DIContainer(makeStorage: {
+            factoryCallCount += 1
+            return storage
+        })
+
+        // When
+        let first = container.storage()
+        let second = container.storage()
+        _ = container.localSearch()
+
+        // Then — one store for every module, including the search service.
+        #expect(factoryCallCount == 1)
+        #expect(first as AnyObject === second as AnyObject)
+    }
+
+    // MARK: - localSearch (shared)
+
+    @Test("localSearch returns the same shared Search instance")
+    func localSearchIsShared() {
+        // When
+        let first = sut.localSearch()
+        let second = sut.localSearch()
+
+        // Then
+        #expect(first is Search)
+        #expect(first as AnyObject === second as AnyObject)
+    }
 
     // MARK: - parser (not shared)
 
@@ -108,7 +159,8 @@ struct DIContainerTests {
     @Test("shared instances are scoped per container, not global")
     func sharedInstancesAreScopedPerContainer() {
         // Given — a second, independent container.
-        let other = DIContainer()
+        let storage = storage
+        let other = DIContainer(makeStorage: { storage })
 
         // When
         let mine = sut.summarizer()

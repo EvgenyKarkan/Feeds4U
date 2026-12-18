@@ -12,13 +12,12 @@ import UIKit
 import Testing
 @testable @preconcurrency import iFeed
 
-// Coverage: ~83 %.
+// Coverage: ~86 %.
 // Uncovered code paths:
 //  - Error-handling `catch` branches in saveContext, executeFetchRequest, count,
 //    batchDelete, and batchUpdate. Core Data raises ObjC NSInternalInconsistency-
 //    Exception instead of throwing Swift errors, so these paths are unreachable
 //    without an ObjC exception-catching wrapper.
-//  - `saveContextAsync` deallocation guard (`guard let self`) and its catch clauses.
 //  - `init(modelName:)`, `setupPersistentContainer`, and `getLegacyStoreURL` —
 //    these configure the app's real store location and are bypassed by the test-
 //    only `init(container:)` initialiser.
@@ -707,6 +706,53 @@ struct CoreDataManagerTests {
         }
     }
 
+    // MARK: - StorageError
+
+    @Test("StorageError has a localized description")
+    func storageErrorDescription() {
+        // Given
+        let error = StorageError.feedCreationFailed
+
+        // When
+        let description = error.errorDescription
+
+        // Then — the translated text, not the raw localization key.
+        #expect(description == String.localized(key: LocalizableKeys.Errors.feedCreationFailed))
+        #expect(description != LocalizableKeys.Errors.feedCreationFailed)
+    }
+
+    // MARK: - Load Feed by ID
+
+    @Test("loadFeed(withID:) returns the saved feed")
+    func loadFeedWithIDReturnsFeed() throws {
+        // Given
+        let manager = try Self.makeTemporaryManager()
+        let feed = try Self.populateFeed(in: manager, rssURL: "https://example.com/by-id")
+
+        // When
+        let loaded = manager.loadFeed(withID: feed.objectID)
+
+        // Then
+        #expect(loaded?.rssURL == "https://example.com/by-id")
+    }
+
+    @Test("loadFeed(withID:) returns nil for a deleted feed")
+    func loadFeedWithIDReturnsNilForDeletedFeed() throws {
+        // Given
+        let manager = try Self.makeTemporaryManager()
+        let feed = try Self.populateFeed(in: manager)
+        let feedID = feed.objectID
+        manager.delete(feed, from: nil)
+        try manager.saveViewContext()
+        manager.resetViewContext()
+
+        // When
+        let loaded = manager.loadFeed(withID: feedID)
+
+        // Then
+        #expect(loaded == nil)
+    }
+
     // MARK: - Save Context (explicit context)
 
     @Test("saveContext with explicit background context")
@@ -828,6 +874,67 @@ struct CoreDataManagerTests {
         // Then — after rollback, the background context should have no pending changes
         let hasChanges = await bgContext.perform { bgContext.hasChanges }
         #expect(hasChanges == false)
+    }
+
+    @Test("saveContextAsync with completion saves pending changes")
+    func saveContextAsyncCompletionSavesChanges() async throws {
+        // Given
+        let manager = try Self.makeTemporaryManager()
+        let backgroundContext = manager.newBackgroundContext()
+        await backgroundContext.perform {
+            let feed = Feed(context: backgroundContext)
+            feed.rssURL = "https://example.com/async-completion"
+            feed.title = "Async Completion"
+        }
+
+        // When
+        let result = await Self.saveWithCompletion(backgroundContext, using: manager)
+
+        // Then
+        #expect(Self.isSuccess(result))
+        #expect(try manager.fetchFeeds().map(\.rssURL) == ["https://example.com/async-completion"])
+    }
+
+    @Test("saveContextAsync with completion rolls back and reports a failed save")
+    func saveContextAsyncCompletionReportsFailure() async throws {
+        // Given — a feed without its required `rssURL` fails validation on save.
+        let manager = try Self.makeTemporaryManager()
+        let backgroundContext = manager.newBackgroundContext()
+        await backgroundContext.perform {
+            let feed = Feed(context: backgroundContext)
+            feed.setValue(nil, forKey: "rssURL")
+        }
+
+        // When
+        let result = await Self.saveWithCompletion(backgroundContext, using: manager)
+
+        // Then
+        #expect(!Self.isSuccess(result))
+        #expect(await backgroundContext.perform { backgroundContext.hasChanges } == false)
+        #expect(try manager.fetchFeeds().isEmpty)
+    }
+
+    @Test("saveContextAsync async rolls back and throws saveFailed on a failed save")
+    func saveContextAsyncAwaitThrowsOnValidationFailure() async throws {
+        // Given — a feed without its required `rssURL` fails validation on save.
+        let manager = try Self.makeTemporaryManager()
+        let backgroundContext = manager.newBackgroundContext()
+        await backgroundContext.perform {
+            let feed = Feed(context: backgroundContext)
+            feed.setValue(nil, forKey: "rssURL")
+        }
+
+        // When
+        let error = await #expect(throws: CoreDataError.self) {
+            try await manager.saveContextAsync(backgroundContext)
+        }
+
+        // Then
+        if case .saveFailed = error {
+        } else {
+            Issue.record("Expected CoreDataError.saveFailed, got \(String(describing: error))")
+        }
+        #expect(await backgroundContext.perform { backgroundContext.hasChanges } == false)
     }
 
     // MARK: - Perform Background Task
@@ -1549,22 +1656,61 @@ private extension CoreDataManagerTests {
         }
     }
 
+    /// Runs the completion-based `saveContextAsync` and returns its result.
+    static func saveWithCompletion(_ context: NSManagedObjectContext,
+                                   using manager: CoreDataManager) async -> Result<Void, CoreDataError> {
+        return await withCheckedContinuation { continuation in
+            manager.saveContextAsync(context) { result in
+                continuation.resume(returning: result)
+            }
+        }
+    }
+
+    static func isSuccess(_ result: Result<Void, CoreDataError>) -> Bool {
+        guard case .success = result else {
+            return false
+        }
+        return true
+    }
+
     /// Directory that contains all temporary SQLite stores created by this test suite.
     ///
-    /// The directory name includes a UUID so every test process gets an isolated
-    /// location and cannot reuse or overwrite stores from another test run.
+    /// One fixed location, wiped and recreated the first time a test needs it,
+    /// instead of a new UUID-named directory per run. The `atexit` cleanup below
+    /// does not run when the test host crashes, is killed after a hang, or is
+    /// stopped from Xcode, so per-run directories piled up in the simulator's
+    /// `tmp`. With a fixed location, the next run always removes what the
+    /// previous one left behind. Each test still gets its own store file inside
+    /// it, so parallel tests stay isolated.
     nonisolated static let temporaryStoreDirectory: URL = {
-        let directory = FileManager.default.temporaryDirectory
-            .appendingPathComponent("CoreDataManagerTests-\(UUID().uuidString)", isDirectory: true)
-        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let fileManager = FileManager.default
+        let directory = fileManager.temporaryDirectory
+            .appendingPathComponent("CoreDataManagerTests", isDirectory: true)
+
+        try? fileManager.removeItem(at: directory)
+        removeLegacyTemporaryStoreDirectories()
+        try? fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
         return directory
     }()
+
+    /// Removes the per-run `CoreDataManagerTests-<UUID>` directories that older
+    /// versions of this suite created and never cleaned up after a crash.
+    nonisolated static func removeLegacyTemporaryStoreDirectories() {
+        let fileManager = FileManager.default
+        let temporaryDirectory = fileManager.temporaryDirectory
+        let contents = (try? fileManager.contentsOfDirectory(atPath: temporaryDirectory.path)) ?? []
+
+        for name in contents where name.hasPrefix("CoreDataManagerTests-") {
+            try? fileManager.removeItem(at: temporaryDirectory.appendingPathComponent(name, isDirectory: true))
+        }
+    }
 
     /// Registers process-exit cleanup for `temporaryStoreDirectory`.
     ///
     /// `atexit` stores the supplied closure and calls it when the test process
     /// exits normally. This keeps temporary SQLite files available for the full
-    /// test run, then removes them before the process terminates.
+    /// test run, then removes them before the process terminates. An abnormal
+    /// exit skips it; the next run's wipe in ``temporaryStoreDirectory`` covers that.
     nonisolated static let registerTemporaryStoreCleanup: Void = {
         atexit {
             Self.removeTemporaryStoreDirectory()
