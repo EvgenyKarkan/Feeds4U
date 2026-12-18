@@ -152,18 +152,14 @@ extension FeedsPresenter: @MainActor FeedsViewDelegate {
 
         view?.showActivityIndicator()
 
-        /// Feeds are imported one at a time on purpose: the parser holds a single
-        /// delegate and cancels any in-flight parse when a new one starts, so
-        /// firing them concurrently would clobber each other. Awaiting each parse
-        /// serialises the run and keeps a clean added/skipped/failed tally.
+        /// Feeds are imported several at a time by the interactor, which uses the
+        /// parser's reentrant `parse(_:)` (the delegate-based single-feed API would
+        /// cancel a parse whenever the next one started). The presenter only keeps
+        /// the added/skipped/failed tally.
         Task { [weak self] in
             guard let self else {
                 return
             }
-
-            var added = 0
-            var skipped = 0
-            var failed = 0
 
             /// Snapshot the existing feed URLs once instead of asking storage per
             /// URL: a per-iteration `checkIfFeedIsAlreadySaved` issues one SQLite
@@ -171,15 +167,11 @@ extension FeedsPresenter: @MainActor FeedsViewDelegate {
             /// parser already de-duplicates within `urls`, so a pre-import snapshot
             /// is enough — feeds added during this run can't collide.
             let existingURLs = Set(self.interactor.getAllFeeds().map(\.rssURL))
+            let newURLs = urls.filter { !existingURLs.contains($0) }
 
-            for url in urls {
-                if existingURLs.contains(url) {
-                    skipped += 1
-                    continue
-                }
-                let imported = await self.importFeed(from: url)
-                imported ? (added += 1) : (failed += 1)
-            }
+            let skipped = urls.count - newURLs.count
+            let added = await self.interactor.importFeeds(from: newURLs)
+            let failed = newURLs.count - added
 
             self.view?.hideActivityIndicator { [weak self] in
                 guard let self else {
@@ -363,22 +355,6 @@ extension FeedsPresenter: @MainActor FeedsViewDelegate {
 
 // MARK: - Private
 private extension FeedsPresenter {
-
-    /// Bridges the callback-based single-feed parse into `async`, resolving to
-    /// `true` on success and `false` on any failure. Used by the OPML import loop
-    /// to await each feed before starting the next.
-    func importFeed(from url: String) async -> Bool {
-        await withCheckedContinuation { continuation in
-            interactor.startParsingFeed(url) { result in
-                switch result {
-                case .success:
-                    continuation.resume(returning: true)
-                case .failure:
-                    continuation.resume(returning: false)
-                }
-            }
-        }
-    }
 
     func refreshSearchButtonMenu() {
         let recent = interactor.recentSearches()

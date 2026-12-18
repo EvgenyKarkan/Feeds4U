@@ -7,7 +7,7 @@
 //
 
 import Foundation
-import Synchronization
+import os
 #if DEBUG
 import Mocking
 #endif
@@ -63,7 +63,7 @@ final class ParseContinuationBox: ParseContinuationBoxing {
         var isDone = false
     }
 
-    private let state = Mutex(State())
+    private let state = OSAllocatedUnfairLock(initialState: State())
 
     /// Stores the continuation; resumes it immediately when cancellation won the race.
     func store(_ continuation: ParseContinuation) {

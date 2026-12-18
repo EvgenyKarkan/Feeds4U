@@ -267,36 +267,69 @@ enum ReaderHTMLTemplate {
         return source
     }
 
-    static func wrapInReaderTemplate(_ body: String, title: String, isDarkMode: Bool) -> String {
-        /// Highlighting machinery is included only when the article actually
-        /// contains code markup — parsing ~130 KB of JavaScript for a plain
-        /// text article would waste CPU on every open.
-        let needsHighlighting = body.contains("<pre") || body.contains("<code")
-        let highlightingScripts = needsHighlighting ? """
-            <script>\(highlightJS)</script>
-            <script>\(swiftLanguageJS)</script>
-            <script>
-                document.addEventListener('DOMContentLoaded', (event) => {
-                    hljs.configure({ languages: ['swift', 'kotlin', 'objectivec', 'json'] });
-                    hljs.highlightAll();
-                });
-            </script>
-            """ : ""
+    /// JavaScript that applies syntax highlighting to the article, or `nil` when
+    /// the article contains no code markup.
+    ///
+    /// Highlighting machinery is included only when the article actually
+    /// contains code markup — parsing ~130 KB of JavaScript for a plain
+    /// text article would waste CPU on every open.
+    ///
+    /// The script is not embedded in the page: the page's Content Security
+    /// Policy (see ``contentSecurityPolicy``) blocks every script that comes with
+    /// the page, so the view injects this one as a `WKUserScript` at document end
+    /// — as soon as the DOM is parsed, without waiting for images. App-injected
+    /// JavaScript is not subject to the page's policy.
+    static func highlightingScript(for body: String) -> String? {
+        /// Case-insensitive: HTML tag names are case-insensitive, and older feeds
+        /// still emit `<PRE>`/`<CODE>`.
+        let needsHighlighting = body.range(of: "<pre", options: .caseInsensitive) != nil
+            || body.range(of: "<code", options: .caseInsensitive) != nil
+        guard needsHighlighting else {
+            return nil
+        }
 
+        return """
+        \(highlightJS)
+        \(swiftLanguageJS)
+        hljs.configure({ languages: ['swift', 'kotlin', 'objectivec', 'json'] });
+        hljs.highlightAll();
+        """
+    }
+
+    /// Content Security Policy of the reader page.
+    ///
+    /// The body is untrusted feed HTML and is loaded with the article site as
+    /// base URL. The policy blocks its scripts (`<script>`, `onerror=`,
+    /// `javascript:` URLs), plugins, `<base>` and form submissions.
+    ///
+    /// A page policy is used instead of switching off JavaScript for the web
+    /// view (`allowsContentJavaScript = false`): that switch also applies to
+    /// embedded frames, so YouTube/Vimeo players, tweets and gists stopped
+    /// working. Cross-origin frames have their own document and are not bound by
+    /// this policy; they stay in their box (see ``ReaderNavigationPolicy``).
+    static let contentSecurityPolicy = "script-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"
+
+    /// Wraps the article body in the reader page.
+    ///
+    /// `title` is plain text from the feed and is HTML-escaped: a title such as
+    /// "Using <canvas> in Swift" otherwise turns into a real (empty) element and
+    /// disappears, and a title with markup like `<img onerror=…>` would inject
+    /// active content. `body` is HTML by definition and is inserted as is.
+    static func wrapInReaderTemplate(_ body: String, title: String, isDarkMode: Bool) -> String {
         return """
         <!DOCTYPE html>
         <html lang="en" data-theme="\(isDarkMode ? "dark" : "light")">
           <head>
             <meta charset="utf-8">
+            <meta http-equiv="Content-Security-Policy" content="\(contentSecurityPolicy)">
             <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=3">
             <style>
               \(readerCSS)
               \(syntaxHighlightingCSS)
             </style>
-            \(highlightingScripts)
           </head>
           <body>
-            <h1>\(title)</h1>
+            <h1>\(title.htmlEscaped)</h1>
             \(body)
           </body>
         </html>

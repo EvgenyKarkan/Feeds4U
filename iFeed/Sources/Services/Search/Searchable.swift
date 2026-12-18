@@ -42,8 +42,8 @@ protocol Searchable {
 
     /// Searches for feed items matching the given search term.
     ///
-    /// Returns matched items sorted newest-first, or `nil` when nothing matches or the
-    /// engine has not been filled yet.
+    /// Returns matched items best match first (equal scores newest-first), or `nil`
+    /// when nothing matches or the engine has not been filled yet.
     @MainActor func search(for searchTerm: String) async -> [FeedItem]?
 
     /// Flags the index as stale after the feed-item corpus changed.

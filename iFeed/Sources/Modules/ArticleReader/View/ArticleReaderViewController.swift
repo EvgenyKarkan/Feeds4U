@@ -20,9 +20,12 @@ final class ArticleReaderViewController: UIViewController {
     /// updates skip re-sending the (one-time) card-creation script on every snapshot.
     private var summaryCardCreated = false
 
+    /// `true` once the reader page navigation was allowed; every later
+    /// main-frame navigation is cancelled (see ``ReaderNavigationPolicy``).
+    private var hasLoadedReaderPage = false
+
     private lazy var webView: WKWebView = {
-        let config = WKWebViewConfiguration()
-        let webView = WKWebView(frame: .zero, configuration: config)
+        let webView = WKWebView(frame: .zero, configuration: Self.makeWebViewConfiguration())
         webView.translatesAutoresizingMaskIntoConstraints = false
         webView.accessibilityIdentifier = AccessibilityID.articleReaderWebView
         webView.navigationDelegate = self
@@ -59,11 +62,39 @@ final class ArticleReaderViewController: UIViewController {
         navigationItem.standardAppearance = nil
         navigationItem.scrollEdgeAppearance = nil
 
-        if isMovingFromParent || isBeingDismissed {
+        let isLeaving = isMovingFromParent || isBeingDismissed
+        presenter?.onViewWillDisappear(isLeaving: isLeaving)
+
+        if isLeaving {
             webView.stopLoading()
             webView.navigationDelegate = nil
             webView.scrollView.delegate = nil
         }
+    }
+}
+
+// MARK: - Web view configuration
+extension ArticleReaderViewController {
+
+    /// Configuration for the reader's web view.
+    ///
+    /// JavaScript stays enabled so embedded players (YouTube, Vimeo, tweets) keep
+    /// working. Scripts that come with the feed's HTML are blocked by the page's
+    /// Content Security Policy instead (see ``ReaderHTMLTemplate/contentSecurityPolicy``).
+    /// The reader's own features (theme switch, summary card, syntax
+    /// highlighting) use `evaluateJavaScript` and user scripts, which that policy
+    /// does not affect.
+    static func makeWebViewConfiguration() -> WKWebViewConfiguration {
+        return WKWebViewConfiguration()
+    }
+
+    /// Wraps the syntax-highlighting script for injection into the reader page.
+    ///
+    /// Runs at document end — right after the DOM is parsed — not on
+    /// `didFinish`, which waits for every image, so code blocks of an article
+    /// with large pictures stayed unhighlighted for seconds.
+    static func makeHighlightingUserScript(source: String) -> WKUserScript {
+        return WKUserScript(source: source, injectionTime: .atDocumentEnd, forMainFrameOnly: true)
     }
 }
 
@@ -86,6 +117,10 @@ extension ArticleReaderViewController: @MainActor ArticleReaderViewProtocol {
         webView.scrollView.backgroundColor = readerBackground
         webView.scrollView.indicatorStyle = viewState.isDarkMode ? .white : .default
 
+        if let highlightingScript = viewState.highlightingScript {
+            let userScript = Self.makeHighlightingUserScript(source: highlightingScript)
+            webView.configuration.userContentController.addUserScript(userScript)
+        }
         webView.loadHTMLString(viewState.fullHTML, baseURL: viewState.baseURL)
     }
 
@@ -197,12 +232,25 @@ extension ArticleReaderViewController: WKNavigationDelegate {
     func webView(_ webView: WKWebView,
                  decidePolicyFor navigationAction: WKNavigationAction,
                  decisionHandler: @escaping @MainActor (WKNavigationActionPolicy) -> Void) {
-        if navigationAction.navigationType == .linkActivated, let url = navigationAction.request.url {
+        let policy = ReaderNavigationPolicy.decide(
+            navigationType: navigationAction.navigationType,
+            url: navigationAction.request.url,
+            isMainFrame: navigationAction.targetFrame?.isMainFrame ?? true,
+            hasLoadedReaderPage: hasLoadedReaderPage
+        )
+
+        switch policy {
+        case .allow:
+            if navigationAction.targetFrame?.isMainFrame ?? true {
+                hasLoadedReaderPage = true
+            }
+            decisionHandler(.allow)
+        case .cancel:
+            decisionHandler(.cancel)
+        case .openExternally(let url):
             presenter?.onLinkActivated(url: url)
             decisionHandler(.cancel)
-            return
         }
-        decisionHandler(.allow)
     }
 }
 
@@ -289,10 +337,10 @@ private extension ArticleReaderViewController {
         }
         let keyPointsTitle = String.localized(key: LocalizableKeys.ArticleReader.keyPointsTitle)
         let items = keyPoints
-            .map { "<li>\(htmlEscaped($0))</li>" }
+            .map { "<li>\($0.htmlEscaped)</li>" }
             .joined()
         return """
-        <p style="font-weight:600;margin:12px 0 6px;">\(htmlEscaped(keyPointsTitle))</p>
+        <p style="font-weight:600;margin:12px 0 6px;">\(keyPointsTitle.htmlEscaped)</p>
         <ul style="margin:0;padding-left:1.2em;">\(items)</ul>
         """
     }
@@ -367,16 +415,6 @@ private extension ArticleReaderViewController {
             });
         }
         """
-    }
-
-    /// Escapes the five HTML metacharacters so model output cannot break the page.
-    func htmlEscaped(_ text: String) -> String {
-        return text
-            .replacingOccurrences(of: "&", with: "&amp;")
-            .replacingOccurrences(of: "<", with: "&lt;")
-            .replacingOccurrences(of: ">", with: "&gt;")
-            .replacingOccurrences(of: "\"", with: "&quot;")
-            .replacingOccurrences(of: "'", with: "&#39;")
     }
 
     /// Escapes a string for embedding inside a double-quoted JavaScript literal.

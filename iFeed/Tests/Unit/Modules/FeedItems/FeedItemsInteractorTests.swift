@@ -206,7 +206,7 @@ struct FeedItemsInteractorTests {
     @Test func didEndParsingFeed_delegatesMergeToStorageAndCompletes() throws {
         // Given
         storage._refreshFeedItems.implementation = .uncheckedInvokes { _, _, completion in
-            completion()
+            completion(1)
         }
         let itemData = ParsedFeedItemData(title: "U", link: "https://u.com", publishDate: Date(), htmlContent: nil)
         let data = ParsedFeedData(title: "T", summary: "S", items: [itemData])
@@ -225,8 +225,28 @@ struct FeedItemsInteractorTests {
         let invocation = storage._refreshFeedItems.lastInvocation
         #expect(invocation?.0.count == 1)
         #expect(invocation?.1 == testFeed.objectID)
-        // A refresh may add items — the search index must be invalidated.
+        // The refresh added an item — the search index must be invalidated.
         #expect(search._markIndexDirty.callCount == 1)
+        #expect(completionCalled)
+    }
+
+    @Test func didEndParsingFeed_whenNothingWasInserted_keepsTheSearchIndex() throws {
+        // Given — the merge found no new items.
+        storage._refreshFeedItems.implementation = .uncheckedInvokes { _, _, completion in
+            completion(0)
+        }
+        let itemData = ParsedFeedItemData(title: "U", link: "https://u.com", publishDate: Date(), htmlContent: nil)
+        let data = ParsedFeedData(title: "T", summary: "S", items: [itemData])
+
+        let sut = makeSUT(feed: testFeed)
+        var completionCalled = false
+        sut.startParsingFeed(testRSSURL) { _ in completionCalled = true }
+
+        // When
+        sut.didEndParsingFeed(with: data)
+
+        // Then — no full re-index for a refresh that changed nothing.
+        #expect(search._markIndexDirty.callCount == 0)
         #expect(completionCalled)
     }
 
@@ -306,7 +326,7 @@ struct FeedItemsInteractorTests {
     @Test func startParsingFeed_afterCompletion_isAllowedAgain() {
         // Given — the first refresh runs to completion, releasing the guard.
         storage._refreshFeedItems.implementation = .uncheckedInvokes { _, _, completion in
-            completion()
+            completion(0)
         }
         let sut = makeSUT(feed: testFeed)
         sut.startParsingFeed(testRSSURL) { _ in }

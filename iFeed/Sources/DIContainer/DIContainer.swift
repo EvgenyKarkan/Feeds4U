@@ -15,6 +15,7 @@ import Foundation
 @MainActor
 protocol DIContainerProtocol: FeedsDependencies, FeedItemsDependencies, ExploreFeedsDependencies {
     func parser() -> any ParserProtocol
+    func feedFetcher() -> any FeedFetching
     func localSearch() -> any Searchable
     func exploreService() -> any ExploreFeedsServiceProtocol
     func storage() -> any StorageProtocol
@@ -42,7 +43,15 @@ extension DIContainer: DIContainerProtocol {
             return UITestParser()
         }
         #endif
-        return Parser()
+        return Parser(fetcher: feedFetcher())
+    }
+
+    /// Shared: the fetcher is stateless apart from its `URLSession`, and one
+    /// session lets every parser reuse the same connection pool.
+    func feedFetcher() -> any FeedFetching {
+        return shared {
+            return FeedFetcher()
+        }
     }
 
     func localSearch() -> any Searchable {

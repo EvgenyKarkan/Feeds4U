@@ -542,13 +542,10 @@ struct FeedsPresenterTests {
             "https://bad.com/feed"
         ])
         interactor._getAllFeeds.implementation = .uncheckedInvokes { [existing] }
-        enum ImportError: Error { case boom }
-        interactor._startParsingFeed.implementation = .uncheckedInvokes { [makeFeed] url, completion in
-            if url == "https://ok.com/feed" {
-                completion(.success(makeFeed("https://ok.com/feed", "OK", 0)))
-            } else {
-                completion(.failure(ImportError.boom))
-            }
+        nonisolated(unsafe) var requestedURLs: [String] = []
+        interactor._importFeeds.implementation = .uncheckedInvokes { urls in
+            requestedURLs = urls
+            return 1
         }
         view._hideActivityIndicator.implementation = .uncheckedInvokes { completion in
             completion?()
@@ -562,7 +559,10 @@ struct FeedsPresenterTests {
             sut.onViewNeedsToImportOPML(data: Data())
         }
 
-        // Then — spinner shown, list reloaded, and the tally is added 1 / skipped 1 / failed 1.
+        // Then — only the new URLs are imported, spinner shown, list reloaded,
+        // and the tally is added 1 / skipped 1 / failed 1.
+        #expect(requestedURLs == ["https://ok.com/feed", "https://bad.com/feed"])
+        #expect(interactor._startParsingFeed.callCount == 0)
         #expect(view._showActivityIndicator.callCount == 1)
         #expect(view._updateOnDidEndParsingFeed.callCount == 1)
         let summary = view._showImportSummary.lastInvocation

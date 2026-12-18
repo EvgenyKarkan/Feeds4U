@@ -7865,6 +7865,435 @@
           }
         }
       }
+    },
+    "error.feedNotFound": {
+      "extractionState": "manual",
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "لم يتم العثور على هذه التغذية على الخادم. تحقق من عنوان URL — ربما نقل الموقع تغذيته أو أزالها."
+          }
+        },
+        "be": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Гэты фід не знойдзены на серверы. Праверце URL — магчыма, сайт перанёс або выдаліў свой фід."
+          }
+        },
+        "bn": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "সার্ভারে এই ফিড পাওয়া যায়নি। URL চেক করুন — সাইটটি হয়তো তার ফিড সরিয়ে নিয়েছে বা মুছে ফেলেছে।"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dieser Feed wurde auf dem Server nicht gefunden. Überprüfe die URL – die Website hat ihren Feed möglicherweise verschoben oder entfernt."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This feed was not found on the server. Check the URL — the site may have moved or removed its feed."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se encontró este feed en el servidor. Verifica la URL: es posible que el sitio haya movido o eliminado su feed."
+          }
+        },
+        "fil": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hindi nahanap ang feed na ito sa server. I-check ang URL — maaaring inilipat o inalis ng site ang feed nito."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ce flux est introuvable sur le serveur. Vérifiez l'URL : le site a peut-être déplacé ou supprimé son flux."
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "यह फ़ीड सर्वर पर नहीं मिली। URL जांचें — हो सकता है साइट ने अपनी फ़ीड को हटा दिया हो या कहीं और ले गई हो।"
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Umpan ini tidak ditemukan di server. Periksa URL — situs mungkin telah memindahkan atau menghapus umpannya."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Questo feed non è stato trovato sul server. Controlla l'URL: il sito potrebbe aver spostato o rimosso il suo feed."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "このフィードはサーバー上に見つかりませんでした。URLを確認してください。サイトがフィードを移動または削除した可能性があります。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "서버에서 이 피드를 찾을 수 없습니다. URL을 확인하세요. 사이트에서 피드를 옮기거나 삭제했을 수 있습니다."
+          }
+        },
+        "pa": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ਇਹ ਫੀਡ ਸਰਵਰ 'ਤੇ ਨਹੀਂ ਮਿਲੀ। URL ਚੈਕ ਕਰੋ — ਹੋ ਸਕਦਾ ਹੈ ਸਾਈਟ ਨੇ ਆਪਣੀ ਫੀਡ ਹਟਾ ਦਿੱਤੀ ਹੋਵੇ ਜਾਂ ਕਿਤੇ ਹੋਰ ਭੇਜ ਦਿੱਤੀ ਹੋਵੇ।"
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nie znaleziono tego kanału na serwerze. Sprawdź URL — witryna mogła przenieść lub usunąć swój kanał."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Este feed não foi encontrado no servidor. Verifique a URL — o site pode ter movido ou removido o feed."
+          }
+        },
+        "pt-PT": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Este feed não foi encontrado no servidor. Verifique o URL — o site pode ter movido ou removido o feed."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Эта лента не найдена на сервере. Проверьте URL — возможно, сайт перенёс или удалил свою ленту."
+          }
+        },
+        "sq": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ky feed nuk u gjet në server. Kontrolloni URL-në — faqja mund ta ketë zhvendosur ose hequr feed-in e saj."
+          }
+        },
+        "th": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ไม่พบฟีดนี้บนเซิร์ฟเวอร์ โปรดตรวจสอบ URL — เว็บไซต์อาจย้ายหรือลบฟีดไปแล้ว"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bu besleme sunucuda bulunamadı. URL'yi kontrol edin — site beslemesini taşımış veya kaldırmış olabilir."
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Цю стрічку не знайдено на сервері. Перевірте URL — можливо, сайт переніс або видалив свою стрічку."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "服务器上找不到此源。请检查 URL——该网站可能已移动或删除了其源。"
+          }
+        }
+      }
+    },
+    "error.feedAccessDenied": {
+      "extractionState": "manual",
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "لا يسمح الخادم بالوصول إلى هذه التغذية. قد تكون خاصة أو تتطلب تسجيل الدخول."
+          }
+        },
+        "be": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Сервер не дазваляе доступ да гэтага фіда. Магчыма, ён прыватны або патрабуе ўваходу."
+          }
+        },
+        "bn": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "সার্ভার এই ফিডে অ্যাক্সেসের অনুমতি দেয় না। এটি ব্যক্তিগত হতে পারে বা সাইন ইন প্রয়োজন হতে পারে।"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Der Server erlaubt keinen Zugriff auf diesen Feed. Er ist möglicherweise privat oder erfordert eine Anmeldung."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The server does not allow access to this feed. It may be private or require a sign-in."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El servidor no permite el acceso a este feed. Puede ser privado o requerir iniciar sesión."
+          }
+        },
+        "fil": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hindi pinapayagan ng server ang access sa feed na ito. Maaaring pribado ito o nangangailangan ng pag-sign in."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Le serveur n'autorise pas l'accès à ce flux. Il est peut-être privé ou nécessite une connexion."
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "सर्वर इस फ़ीड तक पहुंच की अनुमति नहीं देता। यह निजी हो सकती है या इसके लिए साइन इन आवश्यक हो सकता है।"
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Server tidak mengizinkan akses ke umpan ini. Umpan mungkin bersifat pribadi atau memerlukan masuk."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Il server non consente l'accesso a questo feed. Potrebbe essere privato o richiedere l'accesso."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "サーバーがこのフィードへのアクセスを許可していません。非公開であるか、サインインが必要な可能性があります。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "서버가 이 피드에 대한 접근을 허용하지 않습니다. 비공개이거나 로그인이 필요할 수 있습니다."
+          }
+        },
+        "pa": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ਸਰਵਰ ਇਸ ਫੀਡ ਤੱਕ ਪਹੁੰਚ ਦੀ ਇਜਾਜ਼ਤ ਨਹੀਂ ਦਿੰਦਾ। ਇਹ ਨਿੱਜੀ ਹੋ ਸਕਦੀ ਹੈ ਜਾਂ ਸਾਈਨ ਇਨ ਦੀ ਲੋੜ ਹੋ ਸਕਦੀ ਹੈ।"
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Serwer nie zezwala na dostęp do tego kanału. Może być prywatny lub wymagać zalogowania."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O servidor não permite acesso a este feed. Ele pode ser privado ou exigir login."
+          }
+        },
+        "pt-PT": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O servidor não permite o acesso a este feed. Pode ser privado ou exigir início de sessão."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Сервер не разрешает доступ к этой ленте. Возможно, она закрытая или требует входа."
+          }
+        },
+        "sq": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Serveri nuk lejon qasje në këtë feed. Mund të jetë privat ose të kërkojë hyrje."
+          }
+        },
+        "th": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "เซิร์ฟเวอร์ไม่อนุญาตให้เข้าถึงฟีดนี้ ฟีดอาจเป็นแบบส่วนตัวหรือต้องลงชื่อเข้าใช้"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sunucu bu beslemeye erişime izin vermiyor. Besleme özel olabilir veya oturum açmayı gerektirebilir."
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Сервер не дозволяє доступ до цієї стрічки. Можливо, вона приватна або потребує входу."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "服务器不允许访问此源。它可能是私有的，或需要登录。"
+          }
+        }
+      }
+    },
+    "error.feedServerError": {
+      "extractionState": "manual",
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "يواجه خادم التغذية مشكلة حاليًا. حاول مرة أخرى لاحقًا."
+          }
+        },
+        "be": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "На серверы фіда зараз праблема. Паспрабуйце пазней."
+          }
+        },
+        "bn": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ফিডের সার্ভারে এখন একটি সমস্যা হচ্ছে। পরে আবার চেষ্টা করুন।"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Der Server des Feeds hat gerade ein Problem. Versuche es später erneut."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The feed's server has a problem right now. Try again later."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El servidor del feed tiene un problema en este momento. Inténtalo de nuevo más tarde."
+          }
+        },
+        "fil": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "May problema ngayon ang server ng feed. Subukang muli mamaya."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Le serveur du flux rencontre actuellement un problème. Réessayez plus tard."
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "फ़ीड के सर्वर में अभी कोई समस्या है। बाद में पुन: प्रयास करें।"
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Server umpan sedang bermasalah. Coba lagi nanti."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Il server del feed ha un problema in questo momento. Riprova più tardi."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "現在、フィードのサーバーに問題が発生しています。後でもう一度お試しください。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "현재 피드 서버에 문제가 있습니다. 나중에 다시 시도하세요."
+          }
+        },
+        "pa": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ਫੀਡ ਦੇ ਸਰਵਰ ਵਿੱਚ ਇਸ ਵੇਲੇ ਕੋਈ ਸਮੱਸਿਆ ਹੈ। ਬਾਅਦ ਵਿੱਚ ਮੁੜ ਕੋਸ਼ਿਸ਼ ਕਰੋ।"
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Serwer kanału ma obecnie problem. Spróbuj ponownie później."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O servidor do feed está com um problema no momento. Tente novamente mais tarde."
+          }
+        },
+        "pt-PT": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O servidor do feed tem um problema neste momento. Tente novamente mais tarde."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "На сервере ленты сейчас проблема. Попробуйте позже."
+          }
+        },
+        "sq": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Serveri i feed-it ka një problem tani. Provoni përsëri më vonë."
+          }
+        },
+        "th": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "เซิร์ฟเวอร์ของฟีดมีปัญหาในขณะนี้ โปรดลองใหม่อีกครั้งในภายหลัง"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Beslemenin sunucusunda şu anda bir sorun var. Daha sonra tekrar deneyin."
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "На сервері стрічки зараз проблема. Спробуйте пізніше."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此源的服务器当前出现问题。请稍后重试。"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

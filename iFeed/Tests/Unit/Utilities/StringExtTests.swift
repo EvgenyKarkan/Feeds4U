@@ -253,4 +253,64 @@ struct StringExtTests {
         // When / Then
         #expect(!html.isCloudflareChallengePage)
     }
+
+    // MARK: - htmlEscaped
+
+    @Test func htmlEscaped_escapesAllFiveMetacharacters() {
+        // Given
+        let text = "<a href=\"x\">Tom & Jerry's</a>"
+
+        // When
+        let escaped = text.htmlEscaped
+
+        // Then — `&` first, so the other entities are not escaped twice.
+        #expect(escaped == "&lt;a href=&quot;x&quot;&gt;Tom &amp; Jerry&#39;s&lt;/a&gt;")
+    }
+
+    // MARK: - hasAtLeast(characterCount:)
+
+    @Test func hasAtLeast_whenLengthEqualsThreshold_isTrue() {
+        // Given
+        let text = String(repeating: "a", count: 300)
+
+        // When
+        let result = text.hasAtLeast(characterCount: 300)
+
+        // Then
+        #expect(result)
+    }
+
+    @Test func hasAtLeast_whenOneCharacterShort_isFalse() {
+        // Given
+        let text = String(repeating: "a", count: 299)
+
+        // When
+        let result = text.hasAtLeast(characterCount: 300)
+
+        // Then
+        #expect(!result)
+    }
+
+    @Test func hasAtLeast_countsCharactersNotBytes() {
+        // Given — 200 Cyrillic characters take 400 UTF-8 bytes.
+        let text = String(repeating: "я", count: 200)
+
+        // When
+        let result = text.hasAtLeast(characterCount: 300)
+
+        // Then
+        #expect(text.utf8.count >= 300)
+        #expect(!result)
+    }
+
+    @Test func htmlEscaped_leavesPlainTextUnchanged() {
+        // Given
+        let text = "Plain title — ok"
+
+        // When
+        let escaped = text.htmlEscaped
+
+        // Then
+        #expect(escaped == text)
+    }
 }

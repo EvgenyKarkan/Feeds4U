@@ -32,9 +32,7 @@ extension CloudflareBypassInteractor: CloudflareBypassInteractorProtocol {
         webView.navigationDelegate = self
         self.webView = webView
 
-        guard !webPage.isEmpty,
-              let encoded = webPage.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
-              let url = URL(string: "https://feedsearch.dev/api/v1/search?url=\(encoded)") else {
+        guard let url = FeedSearchEndpoint.url(for: webPage) else {
             finishWith(.failure(ExploreFeedsError.invalidURL))
             return
         }

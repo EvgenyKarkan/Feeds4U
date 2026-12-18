@@ -389,9 +389,44 @@ struct SearchTests {
         #expect(result?.first?.title == "Swift Article")
     }
 
-    // MARK: - search — sorting by publish date
+    // MARK: - search — ranking
 
-    @Test func search_sortsByPublishDateDescending() async {
+    @Test func search_ranksBestMatchFirstRegardlessOfDate() async {
+        // Given — the exact match is the oldest item.
+        let now = Date()
+        let weakNew = makeFeedItem(title: "Weak", publishDate: now)
+        let exactOld = makeFeedItem(title: "Exact", publishDate: now.addingTimeInterval(-7 * 24 * 3600))
+        let middle = makeFeedItem(title: "Middle", publishDate: now.addingTimeInterval(-3600))
+        let items = [weakNew, exactOld, middle]
+        let qualities: [Float] = [0.01, 0.9, 0.4]
+
+        storageMock._fetchFeedItemIndex.implementation = .uncheckedInvokes { completion in
+            completion(items.map { (title: $0.title, objectID: $0.objectID) })
+        }
+        let results = zip(items, qualities).map { item, quality in
+            SimpleSimilarity.Result(
+                textualResults: [TextualData(inputString: item.title, origin: nil, originObject: item.objectID)],
+                quality: quality
+            )
+        }
+        textMatchingMock._results.implementation = .invokes { _, _, resultsFound in
+            resultsFound(results)
+        }
+        storageMock._loadFeedItemsWithIDsObjectIDs.implementation = .uncheckedInvokes { objectIDs in
+            items.filter { objectIDs.contains($0.objectID) }
+        }
+
+        let sut = makeSUT()
+        await fillSUT(sut)
+
+        // When
+        let result = await sut.search(for: "exact")
+
+        // Then
+        #expect(result?.map(\.title) == ["Exact", "Middle", "Weak"])
+    }
+
+    @Test func search_withEqualScores_sortsByPublishDateDescending() async {
         // Given
         let now = Date()
         let older = makeFeedItem(title: "Older", publishDate: now.addingTimeInterval(-3600))

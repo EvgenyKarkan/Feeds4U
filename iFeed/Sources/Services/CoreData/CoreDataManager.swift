@@ -9,7 +9,7 @@
 import CoreData
 import Foundation
 import SQLite3
-import Synchronization
+import os
 
 /// Typed errors surfaced by ``CoreDataManager`` operations.
 ///
@@ -57,18 +57,31 @@ private enum EntityNames: String {
 /// background work should go through ``newBackgroundContext()`` or
 /// ``performBackgroundTask(_:)``.
 ///
-/// Thread-safety: ``isStoreLoaded`` is guarded by a `Mutex` so it can be
+/// Thread-safety: ``isStoreLoaded`` is guarded by an `OSAllocatedUnfairLock` so it can be
 /// read from any thread. Everything else must be called from the context's
 /// owning queue (main queue for the view context).
 ///
 /// `@unchecked Sendable`: the persistent container is thread-safe, the cached
 /// sort descriptors/predicates are immutable, and the only mutable stored
-/// property (`storeLoaded`) is `Mutex`-guarded — so the manager can be captured
+/// property (`storeLoaded`) is guarded by an `OSAllocatedUnfairLock` — so the manager can be captured
 /// by the `@Sendable` background-task closures used for imports.
 final class CoreDataManager: @unchecked Sendable {
     // MARK: - Properties
 
     private let persistentContainer: NSPersistentContainer
+
+    /// Single long-lived private-queue context that performs every feed import,
+    /// item merge and "delete all".
+    ///
+    /// Why one shared writer instead of a fresh `performBackgroundTask` context per
+    /// call: the item merge is a read-then-write ("snapshot the existing links,
+    /// then insert the missing ones"). Two merges of the same feed running on two
+    /// independent contexts would both see the same snapshot and both insert the
+    /// same new articles — the model has no uniqueness constraint that could stop
+    /// it (Core Data constraints cannot include the `feed` relationship). Blocks
+    /// submitted with `perform` on one context run strictly one after another, so
+    /// each merge sees everything the previous one saved.
+    private let writerContext: NSManagedObjectContext
 
     /// Shorthand for the container's main-queue context.
     private var viewContext: NSManagedObjectContext {
@@ -102,15 +115,15 @@ final class CoreDataManager: @unchecked Sendable {
         return expr
     }()
 
-    /// Mutex-guarded flag set once the persistent store finishes loading.
-    private let storeLoaded = Mutex(false)
+    /// Lock-guarded flag set once the persistent store finishes loading.
+    private let storeLoaded = OSAllocatedUnfairLock(initialState: false)
     private(set) var isStoreLoaded: Bool {
         get { storeLoaded.withLock { $0 } }
         set { storeLoaded.withLock { $0 = newValue } }
     }
 
     /// Callbacks waiting for the asynchronous store load, drained on the main queue.
-    private let pendingStoreReadyCallbacks = Mutex<[@Sendable () -> Void]>([])
+    private let pendingStoreReadyCallbacks = OSAllocatedUnfairLock<[@Sendable () -> Void]>(initialState: [])
 
     // MARK: - Initialization
 
@@ -119,6 +132,7 @@ final class CoreDataManager: @unchecked Sendable {
     /// - Parameter modelName: `.xcdatamodeld` file name (without extension).
     init(modelName: String = "iFeed") {
         persistentContainer = NSPersistentContainer(name: modelName)
+        writerContext = Self.makeWriterContext(for: persistentContainer)
         setupPersistentContainer()
     }
 
@@ -129,6 +143,7 @@ final class CoreDataManager: @unchecked Sendable {
     /// this initializer preserves the default setup path and loads the app store.
     init(container: NSPersistentContainer) {
         self.persistentContainer = container
+        self.writerContext = Self.makeWriterContext(for: container)
 
         if container.persistentStoreCoordinator.persistentStores.isEmpty {
             setupPersistentContainer()
@@ -141,9 +156,17 @@ final class CoreDataManager: @unchecked Sendable {
     // MARK: - Setup
 
     /// Configures the persistent store description with lightweight-migration
-    /// options, loads the store **asynchronously** (so a slow disk or migration
-    /// never blocks the launch path on the main thread), and configures the
-    /// view context. Callers waiting on the store use ``performWhenStoreReady(_:)``.
+    /// options, loads the store **asynchronously**, and configures the view
+    /// context. Callers waiting on the store use ``performWhenStoreReady(_:)``.
+    ///
+    /// - Important: the asynchronous load does **not** keep the main thread free
+    ///   at launch. The coordinator serialises requests behind the pending store
+    ///   addition, so the first view-context fetch (the feeds list in
+    ///   `viewDidLoad`) simply waits until the store — including any migration —
+    ///   has finished loading. This was verified with a standalone Core Data run:
+    ///   a fetch issued right after `loadPersistentStores` returned all rows with
+    ///   one store attached. The asynchronous flag only lets the work *before* the
+    ///   first fetch (window and module setup) overlap with opening SQLite.
     private func setupPersistentContainer() {
         let storeURL = getLegacyStoreURL()
 
@@ -180,6 +203,27 @@ final class CoreDataManager: @unchecked Sendable {
         context.automaticallyMergesChangesFromParent = true
         context.mergePolicy = NSMergePolicy.mergeByPropertyObjectTrump
         context.shouldDeleteInaccessibleFaults = true
+    }
+
+    /// Creates the shared ``writerContext``. Binding a context to the coordinator
+    /// before its store has loaded is fine — requests simply wait for the store.
+    private static func makeWriterContext(for container: NSPersistentContainer) -> NSManagedObjectContext {
+        let context = container.newBackgroundContext()
+        configureContext(context)
+        return context
+    }
+
+    /// Runs `block` on the shared ``writerContext`` — after every previously
+    /// submitted write has finished — and then resets the context.
+    ///
+    /// The reset matters because the writer lives for the whole app session:
+    /// without it, every imported item (and its article HTML) would stay
+    /// registered in the context forever.
+    private func performWrite(_ block: @escaping @Sendable (NSManagedObjectContext) -> Void) {
+        writerContext.perform { [self] in
+            block(writerContext)
+            writerContext.reset()
+        }
     }
 
     /// Returns the SQLite store URL in the app's Documents directory.
@@ -496,13 +540,41 @@ final class CoreDataManager: @unchecked Sendable {
 
     /// Batch-deletes every object of every entity in the model.
     ///
-    /// Iterates the model's entity list and issues one ``batchDelete(entityName:predicate:context:)``
-    /// per entity. Intended for development/testing resets, not normal user flows.
-    func clearAllData() throws {
+    /// Iterates the model's entity list and issues one `NSBatchDeleteRequest` per
+    /// entity on the shared ``writerContext`` — off the main thread, and ordered
+    /// after any import or merge still in flight (otherwise a merge finishing
+    /// just after the wipe would resurrect items of a deleted feed). The deleted
+    /// object IDs are then merged into the view context on the main actor so
+    /// on-screen objects are invalidated. Backs the user-facing "Delete All" flow.
+    @MainActor func clearAllData() async throws {
         let entityNames = persistentContainer.managedObjectModel.entities.compactMap { $0.name }
-        for entityName in entityNames {
-            try batchDelete(entityName: entityName)
+
+        let deletedIDs: [NSManagedObjectID] = try await writerContext.perform { [self] in
+            defer {
+                writerContext.reset()
+            }
+
+            var deletedIDs: [NSManagedObjectID] = []
+            for entityName in entityNames {
+                let fetchRequest = NSFetchRequest<any NSFetchRequestResult>(entityName: entityName)
+                let batchDeleteRequest = NSBatchDeleteRequest(fetchRequest: fetchRequest)
+                batchDeleteRequest.resultType = .resultTypeObjectIDs
+
+                do {
+                    let result = try writerContext.execute(batchDeleteRequest) as? NSBatchDeleteResult
+                    deletedIDs += result?.result as? [NSManagedObjectID] ?? []
+                } catch {
+                    throw CoreDataError.executionFailed(underlying: error)
+                }
+            }
+            return deletedIDs
         }
+
+        /// Back on the main actor: the view context may only be touched here.
+        NSManagedObjectContext.mergeChanges(
+            fromRemoteContextSave: [NSDeletedObjectsKey: deletedIDs],
+            into: [viewContext]
+        )
     }
 
     /// Bytes of live data the local store holds.
@@ -522,7 +594,18 @@ final class CoreDataManager: @unchecked Sendable {
     ///
     /// Returns 0 for a store with no file backing (e.g. an in-memory store) or if
     /// the database cannot be opened.
-    func storageSizeBytes() -> Int64 {
+    ///
+    /// Runs on a detached task: opening a second SQLite connection is file I/O
+    /// and must not run on the main thread, which is where the "Delete All" menu
+    /// asks for the size.
+    @MainActor func storageSizeBytes() async -> Int64 {
+        return await Task.detached(priority: .userInitiated) { [self] in
+            return measureStorageSize()
+        }.value
+    }
+
+    /// Synchronous body of ``storageSizeBytes()``; see there for the formula.
+    private func measureStorageSize() -> Int64 {
         guard let storeURL = persistentContainer.persistentStoreCoordinator
             .persistentStores.first?.url, storeURL.isFileURL else {
             return 0
@@ -801,11 +884,12 @@ extension CoreDataManager: StorageProtocol {
     /// the loading indicator dismisses. `completion` is delivered on the main
     /// actor with the saved feed's (permanent, `Sendable`) object ID, or `nil`
     /// when creation or the save fails; callers rematerialise the feed via
-    /// ``loadFeed(withID:)``.
+    /// ``loadFeed(withID:)``. Runs on the shared ``writerContext``, so it is
+    /// ordered with every other write.
     func importFeed(_ data: ParsedFeedData,
                     rssURL: String,
                     completion: @escaping @Sendable (NSManagedObjectID?) -> Void) {
-        performBackgroundTask { [weak self] context in
+        performWrite { [weak self] context in
             guard let self,
                   let feed = try? self.createFeed(in: context) else {
                 Task { @MainActor in completion(nil) }
@@ -850,66 +934,54 @@ extension CoreDataManager: StorageProtocol {
     /// Performs a **link-identity deduplication** — the link is an article's
     /// canonical identity, so an incoming item is skipped when its link is
     /// already stored (covers exact duplicates and "same link with an updated
-    /// title"). An item with a new link is additionally skipped only when its
-    /// title AND publish date both match existing values — the signature of an
-    /// article republished under a new URL. Requiring all three fields to be
-    /// new (the previous rule) silently dropped real articles: a second item
-    /// published at the same date-only timestamp, or a recurring title like
+    /// title"). An item with a new link is additionally skipped only when one
+    /// existing item has BOTH the same title AND the same publish date — the
+    /// signature of an article republished under a new URL. Requiring all three
+    /// fields to be new (an earlier rule) silently dropped real articles: a second
+    /// item published at the same date-only timestamp, or a recurring title like
     /// "Weekly digest", could never be inserted.
     ///
     /// The existing-item snapshot is a `dictionaryResultType` projection of just
     /// the three dedup fields — no `FeedItem` objects (and no article HTML) are
     /// materialised, and all work including the save happens off the main thread.
+    /// The merge runs on the shared ``writerContext``: two merges of the same feed
+    /// (e.g. a refresh-all overlapping a pull-to-refresh) are serialised, so the
+    /// second one sees the items the first one saved and cannot insert them twice.
     ///
     /// - Parameters:
     ///   - items: Normalized, `Sendable` representations of the remote items.
     ///   - feedID: Object ID of the feed to merge into.
-    ///   - completion: Called on the main actor once the merge has finished
-    ///     (also when the feed no longer exists and nothing was merged).
+    ///   - completion: Called on the main actor once the merge has finished, with
+    ///     the number of items actually inserted (`0` also when the feed no longer
+    ///     exists or the save failed). Callers use it to skip work — such as a
+    ///     search re-index — when nothing changed.
     func refreshFeedItems(with items: [ParsedFeedItemData],
                           forFeedWith feedID: NSManagedObjectID,
-                          completion: @escaping @Sendable () -> Void) {
-        performBackgroundTask { [weak self] context in
+                          completion: @escaping @Sendable (Int) -> Void) {
+        performWrite { [weak self] context in
+            var insertedCount = 0
+
             /// The caller is always notified — even on the early-return paths.
             defer {
-                Task { @MainActor in completion() }
+                let result = insertedCount
+                Task { @MainActor in completion(result) }
             }
 
-            guard let self,
-                  let feed = (try? context.existingObject(with: feedID)) as? Feed else {
+            guard let self, let feed = Self.liveFeed(with: feedID, in: context) else {
                 return
             }
 
             // Step 1: Snapshot the existing items' dedup fields into O(1)-lookup sets.
-            let request = NSFetchRequest<NSDictionary>(entityName: EntityNames.feedItem.rawValue)
-            request.resultType = .dictionaryResultType
-            request.predicate = Self.itemsOfFeedPredicateTemplate.withSubstitutionVariables(["FEED": feed])
-            request.propertiesToFetch = ["title", "link", "publishDate"]
-            let existing = (try? context.fetch(request)) ?? []
-
-            var existedTitles = Set<String>(minimumCapacity: existing.count)
-            var existedLinks = Set<String>(minimumCapacity: existing.count)
-            var existedDates = Set<TimeInterval>(minimumCapacity: existing.count)
-            for dict in existing {
-                if let title = dict["title"] as? String {
-                    existedTitles.insert(title)
-                }
-                if let link = dict["link"] as? String {
-                    existedLinks.insert(link)
-                }
-                if let date = dict["publishDate"] as? Date {
-                    existedDates.insert(date.timeIntervalSince1970)
-                }
-            }
+            var (existedLinks, existedSignatures) = Self.dedupKeys(of: feed, in: context)
 
             // Step 2: Compare each incoming parsed item against the dedup sets.
             // The link is the article's identity: a known link is always a duplicate.
-            // A new link is rejected only when title AND date both match — the
-            // signature of the same article republished under a new URL.
+            // A new link is rejected only when title AND date both match one
+            // existing item — the same article republished under a new URL.
             for itemData in items {
+                let signature = Self.republishSignature(title: itemData.title, date: itemData.publishDate)
                 let isDuplicateLink = existedLinks.contains(itemData.link)
-                let isRepublished = existedTitles.contains(itemData.title)
-                    && existedDates.contains(itemData.publishDate.timeIntervalSince1970)
+                let isRepublished = existedSignatures.contains(signature)
 
                 guard !isDuplicateLink && !isRepublished else {
                     continue
@@ -929,15 +1001,71 @@ extension CoreDataManager: StorageProtocol {
 
                 // Track the inserted item's fields so a duplicate appearing
                 // later in the same incoming batch is also rejected.
-                existedTitles.insert(itemData.title)
                 existedLinks.insert(itemData.link)
-                existedDates.insert(itemData.publishDate.timeIntervalSince1970)
+                existedSignatures.insert(signature)
+                insertedCount += 1
             }
 
             // Step 4: Persist newly added items; the view context picks the changes
-            // up through `automaticallyMergesChangesFromParent`.
-            try? self.saveContext(context)
+            // up through `automaticallyMergesChangesFromParent`. A failed save
+            // rolls the inserts back, so nothing was added.
+            do {
+                try self.saveContext(context)
+            } catch {
+                insertedCount = 0
+            }
         }
+    }
+
+    /// The feed with `feedID` as it is in the store now, or `nil` when it was deleted.
+    ///
+    /// `existingObject(with:)` is not enough here: the coordinator's row cache
+    /// can still hand out a feed that the user deleted on the main context a
+    /// moment earlier, and the merge then inserted items into a deleted feed.
+    /// A fetch always asks the store.
+    private static func liveFeed(with feedID: NSManagedObjectID, in context: NSManagedObjectContext) -> Feed? {
+        let request = NSFetchRequest<Feed>(entityName: EntityNames.feed.rawValue)
+        request.predicate = NSPredicate(format: "SELF == %@", feedID)
+        request.fetchLimit = 1
+        return (try? context.fetch(request))?.first
+    }
+
+    /// Links and republish signatures of every stored item of `feed`.
+    ///
+    /// Title and date are stored as ONE combined key, not as two separate
+    /// sets. With separate sets, "title seen on item A" + "date seen on
+    /// item B" also counted as a match, so a new "Daily links" post was
+    /// dropped whenever an older "Daily links" existed and any other
+    /// article shared its (often date-only) timestamp.
+    private static func dedupKeys(of feed: Feed,
+                                  in context: NSManagedObjectContext) -> (links: Set<String>, signatures: Set<String>) {
+        let request = NSFetchRequest<NSDictionary>(entityName: EntityNames.feedItem.rawValue)
+        request.resultType = .dictionaryResultType
+        request.predicate = itemsOfFeedPredicateTemplate.withSubstitutionVariables(["FEED": feed])
+        request.propertiesToFetch = ["title", "link", "publishDate"]
+        let existing = (try? context.fetch(request)) ?? []
+
+        var links = Set<String>(minimumCapacity: existing.count)
+        var signatures = Set<String>(minimumCapacity: existing.count)
+        for dictionary in existing {
+            if let link = dictionary["link"] as? String {
+                links.insert(link)
+            }
+            if let title = dictionary["title"] as? String,
+               let date = dictionary["publishDate"] as? Date {
+                signatures.insert(republishSignature(title: title, date: date))
+            }
+        }
+        return (links, signatures)
+    }
+
+    /// Combined title + publish-date key used to detect a republished article.
+    ///
+    /// The unit separator (U+001F) splits the two parts: XML 1.0 forbids it in
+    /// RSS/Atom text, so a title cannot contain it and accidentally produce the
+    /// key of a different title/date pair.
+    private static func republishSignature(title: String, date: Date) -> String {
+        return "\(title)\u{1F}\(date.timeIntervalSince1970)"
     }
 
     /// Returns all saved RSS URLs in a single fetch so callers can do O(1) `Set`

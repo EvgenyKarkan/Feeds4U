@@ -134,7 +134,8 @@ extension FeedItemsInteractor: ParserDelegateProtocol {
     /// 1. Bail out early if the interactor has no feed reference (e.g. showing search results)
     ///    or the parse was cancelled and nobody is waiting for the result.
     /// 2. Delegate the three-field dedup merge (title + link + publish date) to storage.
-    /// 3. On completion, invalidate the search index and signal success to the caller.
+    /// 3. On completion, invalidate the search index (only when items were inserted)
+    ///    and signal success to the caller.
     ///
     /// - Parameter data: Normalized, `Sendable` representation of the remote feed content.
     func didEndParsingFeed(with data: ParsedFeedData) {
@@ -146,7 +147,7 @@ extension FeedItemsInteractor: ParserDelegateProtocol {
         // Enhancement: - Detect if new feed_items appeared on the feed in comparision with exsisting ones
         // if appeared - indicate to the caller side so it can skip doing safari prewarming
 
-        storage.refreshFeedItems(with: data.items, forFeedWith: currentFeed.objectID) { [weak self] in
+        storage.refreshFeedItems(with: data.items, forFeedWith: currentFeed.objectID) { [weak self] insertedCount in
             /// Storage contractually delivers this callback on the main actor
             /// (see `StorageProtocol.refreshFeedItems`).
             MainActor.assumeIsolated {
@@ -154,8 +155,12 @@ extension FeedItemsInteractor: ParserDelegateProtocol {
                     return
                 }
 
-                /// Items may have been added — the search index must be rebuilt before the next query.
-                self.localSearchService.markIndexDirty()
+                /// Items were added — the search index must be rebuilt before the
+                /// next query. A refresh that found nothing new keeps the index:
+                /// a rebuild re-reads and re-indexes every title in the store.
+                if insertedCount > 0 {
+                    self.localSearchService.markIndexDirty()
+                }
 
                 self.isParsing = false
                 self.parsingCompletion?(.success(()))

@@ -154,20 +154,33 @@ protocol StorageProtocol {
     /// Merges parsed items into an existing feed on a background context,
     /// persisting only entries that are genuinely new: an entry is skipped
     /// when its link is already stored, or when its title and publish date
-    /// both match an existing item (a republish under a new URL).
+    /// both match one existing item (a republish under a new URL).
     ///
     /// `completion` is always invoked **on the main actor** once the merge (and
-    /// save) finished — see `importFeed` for why the type is plain `@Sendable`.
+    /// save) finished, with the number of items actually inserted — see
+    /// `importFeed` for why the type is plain `@Sendable`.
     func refreshFeedItems(with items: [ParsedFeedItemData],
                           forFeedWith feedID: NSManagedObjectID,
-                          completion: @escaping @Sendable () -> Void)
+                          completion: @escaping @Sendable (Int) -> Void)
 
     /// Deletes every stored object of every entity, leaving an empty store.
-    /// Used by the "Delete All" flow to zero the local cache.
-    func clearAllData() throws
+    /// Used by the "Delete All" flow to zero the local cache. The deletion runs
+    /// off the main thread; on-screen objects are invalidated before it returns.
+    ///
+    /// `@MainActor` so main-actor callers can await it without sending the
+    /// (non-`Sendable`) storage reference to another isolation domain.
+    @MainActor func clearAllData() async throws
 
-    /// Total size, in bytes, the on-disk store currently occupies (the SQLite
-    /// file plus its `-wal`/`-shm` sidecars). Returns `0` when the store has no
-    /// file backing (e.g. an in-memory store) or cannot be measured.
-    func storageSizeBytes() -> Int64
+    /// Bytes of live data the store holds (used pages, not the raw file size).
+    /// Returns `0` when the store has no file backing (e.g. an in-memory store)
+    /// or cannot be measured. Measured off the main thread; `@MainActor` for the
+    /// same reason as ``clearAllData()``.
+    @MainActor func storageSizeBytes() async -> Int64
+
+    /// `true` once the persistent store has loaded successfully.
+    ///
+    /// `false` while loading or after a failed load. Read-only fetches such as
+    /// ``loadFeeds()`` return an empty result in that state, which callers must
+    /// not mistake for "the user has no feeds".
+    func isReady() -> Bool
 }

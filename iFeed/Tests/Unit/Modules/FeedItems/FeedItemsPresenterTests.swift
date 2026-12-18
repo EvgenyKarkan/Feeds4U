@@ -278,6 +278,24 @@ struct FeedItemsPresenterTests {
         #expect(interactor._releaseHTMLContent.lastInvocation === item)
     }
 
+    @Test func onViewDidSelectFeedItem_whenShortCyrillicHtmlContent_presentsSafari() {
+        // Given — 200 characters, but 400 UTF-8 bytes.
+        let shortHTML = String(repeating: "я", count: 200)
+        let item = makeFeedItem(
+            link: "https://example.com/article",
+            htmlContent: shortHTML
+        )
+        loadView(with: [item])
+        let cell = UITableViewCell()
+
+        // When
+        sut.onViewDidSelectFeedItemAtIndexPath(IndexPath(row: 0, section: 0), cell: cell)
+
+        // Then
+        #expect(wireframe._presentSafari.callCount == 1)
+        #expect(wireframe._pushArticleReader.callCount == 0)
+    }
+
     @Test func onViewDidSelectFeedItem_whenShortHtmlContent_presentsSafari() {
         // Given
         let shortHTML = "Short content"

@@ -56,7 +56,10 @@ enum LocalizableKeys {
         static let error = "error"
         static let cloudflareBlocked = "error.cloudflareBlocked"
         static let dataDecoding = "error.dataDecoding"
+        static let feedAccessDenied = "error.feedAccessDenied"
         static let feedCreationFailed = "error.feedCreationFailed"
+        static let feedNotFound = "error.feedNotFound"
+        static let feedServerError = "error.feedServerError"
         static let generic = "error.generic"
         static let invalidURL = "error.invalidURL"
         static let noFeedsDiscovered = "error.noFeedsDiscovered"
@@ -132,6 +135,29 @@ extension String {
 
         let range = NSRange(trimmed.startIndex..., in: trimmed)
         return regex.stringByReplacingMatches(in: trimmed, range: range, withTemplate: " ")
+    }
+
+    /// The string with the five HTML metacharacters escaped, so plain text
+    /// (feed titles, model output) can be placed into HTML without changing
+    /// the page structure.
+    var htmlEscaped: String {
+        return self
+            .replacingOccurrences(of: "&", with: "&amp;")
+            .replacingOccurrences(of: "<", with: "&lt;")
+            .replacingOccurrences(of: ">", with: "&gt;")
+            .replacingOccurrences(of: "\"", with: "&quot;")
+            .replacingOccurrences(of: "'", with: "&#39;")
+    }
+
+    /// `true` when the string has at least `characterCount` characters.
+    ///
+    /// Walks at most `characterCount` characters, so the cost does not depend
+    /// on the length of the string. `count >= characterCount` walks every
+    /// character of a long article; `utf8.count` is cheap but counts bytes, so
+    /// a Cyrillic or CJK text would pass a threshold at a half or a third of
+    /// its characters.
+    func hasAtLeast(characterCount: Int) -> Bool {
+        return index(startIndex, offsetBy: characterCount, limitedBy: endIndex) != nil
     }
 
     private static let linkDetector: NSDataDetector? = {

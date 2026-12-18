@@ -68,7 +68,9 @@ extension ExploreFeedsInteractor: ExploreFeedsInteractorProtocol {
             case invalidURL
         }
 
-        guard !url.isEmpty, let feedURL = URL(string: url) else {
+        /// Same validation as `FeedsInteractor`: only http(s) URLs may reach the
+        /// parser (`URL(string:)` alone also accepts `javascript:` or `file:`).
+        guard !url.isEmpty, url.isValidURL, let feedURL = URL(string: url) else {
             completion(.failure(ParsingError.invalidURL))
             return
         }

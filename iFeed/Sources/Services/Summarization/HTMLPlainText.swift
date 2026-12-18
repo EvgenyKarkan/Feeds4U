@@ -29,8 +29,26 @@ enum HTMLPlainText {
     /// recompiles the pattern on every call, which is needless here.
     private static let scriptStyleRegex = try? NSRegularExpression(
         pattern: "<(script|style)[^>]*>[\\s\\S]*?</\\1>", options: [.caseInsensitive])
+    /// A `<script>`/`<style>` element whose closing tag was cut off by the raw
+    /// clip: everything from the opening tag to the end is code, not text.
+    private static let unterminatedScriptStyleRegex = try? NSRegularExpression(
+        pattern: "<(script|style)[^>]*>[\\s\\S]*$", options: [.caseInsensitive])
     private static let tagRegex = try? NSRegularExpression(pattern: "<[^>]+>")
+    /// A tag cut in half by the raw clip (`<img src="…` with no `>`).
+    private static let unterminatedTagRegex = try? NSRegularExpression(pattern: "<[^>]*$")
     private static let whitespaceRegex = try? NSRegularExpression(pattern: "\\s+")
+
+    /// Entities common in feed content, in decoding order.
+    ///
+    /// An ordered array, not a dictionary: `&amp;` must be decoded **last**.
+    /// Dictionary iteration order is random per process, so `&amp;lt;` (the
+    /// literal text "&lt;") sometimes decoded once to "&lt;" and sometimes twice
+    /// to "<".
+    private static let entities: [(entity: String, replacement: String)] = [
+        ("&nbsp;", " "), ("&lt;", "<"), ("&gt;", ">"), ("&quot;", "\""),
+        ("&#39;", "'"), ("&apos;", "'"), ("&mdash;", "—"), ("&ndash;", "–"),
+        ("&amp;", "&")
+    ]
 
     /// Strips markup from `html` and returns collapsed plain text.
     ///
@@ -43,16 +61,40 @@ enum HTMLPlainText {
         // Clip the raw HTML up front so the regex passes scan a bounded window
         // rather than the whole document, which is then thrown away by the final
         // truncation anyway.
-        var text = clippedRawHTML(html, maxLength: maxLength)
+        let clipped = clippedRawHTML(html, maxLength: maxLength)
+        let isClipped = clipped.utf8.count < html.utf8.count
+        let text = plainText(from: clipped, maxLength: maxLength, isClipped: isClipped)
 
+        // The clip is a heuristic: an article can open with more markup than the
+        // window holds (a large inline <style>, an SVG, a data-URI image), which
+        // leaves (almost) no text and made summarization fail with "empty
+        // content" although the article has a body. Only in that case pay for a
+        // pass over the whole document.
+        guard isClipped, text.count < maxLength else {
+            return text
+        }
+        return plainText(from: html, maxLength: maxLength, isClipped: false)
+    }
+
+    // MARK: - Private
+
+    /// - Parameter isClipped: `true` when `html` was cut by the raw clip. Only
+    ///   then are a trailing unterminated `<script>`/`<style>` or tag removed —
+    ///   in a complete document a stray `<` is more likely sloppy text ("5 < 6")
+    ///   than a cut tag, and removing up to the end would drop real text.
+    private static func plainText(from html: String, maxLength: Int, isClipped: Bool) -> String {
         // Drop <script>/<style> bodies first so their contents don't leak into
         // the text once their tags are removed, then remove the remaining tags.
-        text = replacingMatches(scriptStyleRegex, in: text, with: " ")
+        var text = replacingMatches(scriptStyleRegex, in: html, with: " ")
+        if isClipped {
+            text = replacingMatches(unterminatedScriptStyleRegex, in: text, with: " ")
+        }
         text = replacingMatches(tagRegex, in: text, with: " ")
+        if isClipped {
+            text = replacingMatches(unterminatedTagRegex, in: text, with: " ")
+        }
 
         // Decode the handful of entities common in feed content.
-        let entities = ["&nbsp;": " ", "&amp;": "&", "&lt;": "<", "&gt;": ">",
-                        "&quot;": "\"", "&#39;": "'", "&apos;": "'", "&mdash;": "—", "&ndash;": "–"]
         for (entity, replacement) in entities {
             text = text.replacingOccurrences(of: entity, with: replacement)
         }
@@ -66,8 +108,6 @@ enum HTMLPlainText {
         }
         return text
     }
-
-    // MARK: - Private
 
     private static func clippedRawHTML(_ html: String, maxLength: Int) -> String {
         guard maxLength != .max else {

@@ -62,6 +62,9 @@ protocol ArticleReaderViewProtocol: AnyObject {
 protocol ArticleReaderViewDelegate: AnyObject {
     func onViewDidLoad()
     func onViewWillAppear()
+    /// Called from `viewWillDisappear`. `isLeaving` is `true` when the reader is
+    /// popped or dismissed (not when another screen is pushed on top of it).
+    func onViewWillDisappear(isLeaving: Bool)
     func onToggleThemeTapped()
     func onOpenInSafariTapped()
     func onLinkActivated(url: URL)

@@ -9,7 +9,7 @@
 import Foundation
 import CoreData
 import SimpleSimilarity
-import Synchronization
+import os
 #if DEBUG
 import Mocking
 #endif
@@ -117,7 +117,7 @@ typealias MatchingEngineFactory = () -> any TextMatching
 /// |--------------|---------------------------------------------|
 /// | Indexing     | O(n) — n = number of feed items             |
 /// | Query        | O(log n) — engine uses an inverted index    |
-/// | Sorting      | O(m log m) — m = number of matching items   |
+/// | Ranking      | O(m log m) — m = number of matching items   |
 /// | Deduplication| O(m)                                        |
 ///
 /// A `@MainActor` reference type shared through the DI container, so every module
@@ -311,15 +311,16 @@ extension Search: Searchable {
         corpusGeneration += 1
     }
 
-    /// Returns feed items whose titles fuzzy-match the given search term, sorted newest-first.
+    /// Returns feed items whose titles fuzzy-match the given search term, best match first.
     ///
     /// The method is split into two clearly separated phases to respect Swift 6's strict
     /// actor-isolation rules for `NSManagedObject`:
     ///
     /// **Phase A — ID extraction (inside the continuation callback):**
     /// The `SimpleSimilarity` results callback fires on an arbitrary background thread. At this
-    /// point only `NSManagedObjectID` values are extracted from the results — these are `Sendable`
-    /// and safe to cross actor boundaries. No `NSManagedObject` is touched here.
+    /// point only `NSManagedObjectID` values (with their similarity scores) are extracted from the
+    /// results — these are `Sendable` and safe to cross actor boundaries. No `NSManagedObject` is
+    /// touched here.
     ///
     /// **Phase B — Object materialisation (after the continuation, on `@MainActor`):**
     /// Back on the main actor, `loadFeedItems(withIDs:)` uses the view context to turn the IDs
@@ -330,7 +331,8 @@ extension Search: Searchable {
     /// `SimpleSimilarity` scores range from 0.0 to 1.0. A threshold of 0.005 is intentionally
     /// permissive: it admits weak matches so that single-word queries against multi-word titles
     /// still surface relevant results. This value was chosen empirically for feed-item titles and
-    /// can be adjusted if recall/precision needs change.
+    /// can be adjusted if recall/precision needs change. Because results are ranked by score,
+    /// the weak matches it admits end up at the bottom of the list.
     ///
     /// **Why deduplicate?**
     /// The engine may place the same corpus entry in multiple scored result buckets when a title
@@ -340,9 +342,9 @@ extension Search: Searchable {
     /// - Parameters:
     ///   - searchTerm: The user-supplied text to search for in feed item titles.
     ///
-    /// - Returns: An array of matching `FeedItem` objects sorted by `publishDate` descending,
-    ///   or `nil` when the engine is unfilled, no items score above the threshold, or all matched
-    ///   IDs fail to load from the store.
+    /// - Returns: An array of matching `FeedItem` objects sorted by similarity score descending
+    ///   (equal scores newest-first), or `nil` when the engine is unfilled, no items score above
+    ///   the threshold, or all matched IDs fail to load from the store.
     ///
     /// - Important: `fillMatchingEngine()` must be called before this method. Calling it on an
     ///   unfilled engine returns `nil` immediately without querying the engine.
@@ -362,21 +364,22 @@ extension Search: Searchable {
             originObject: nil
         )
 
-        // Phase A: run the engine query and extract NSManagedObjectIDs.
+        // Phase A: run the engine query and extract NSManagedObjectIDs with their scores.
         //
         // The `resultsFound` closure fires on a background thread managed by SimpleSimilarity.
         // We must not touch any NSManagedObject here. Only NSManagedObjectID — which is
-        // Sendable and context-independent — is extracted and handed to the continuation.
+        // Sendable and context-independent — is extracted and handed to the continuation,
+        // together with the best similarity score the engine gave that item.
         //
         // The `do/catch` handles `MatchingEngineNotFilledError`; in normal operation the guard
         // above prevents this, but the catch makes the path explicit and safe.
-        let objectIDs: [NSManagedObjectID]? = await withCheckedContinuation { continuation in
+        let scoresByID: [NSManagedObjectID: Float]? = await withCheckedContinuation { continuation in
             // `SimpleSimilarity` can invoke `resultsFound` more than once (observed
             // on the no-match path), but a `CheckedContinuation` must be resumed
-            // exactly once or the runtime traps. This Mutex-guarded latch drops
+            // exactly once or the runtime traps. This lock-guarded latch drops
             // every resume after the first, mirroring ``ParseContinuationBox``.
-            let hasResumed = Mutex(false)
-            let resumeOnce: ([NSManagedObjectID]?) -> Void = { value in
+            let hasResumed = OSAllocatedUnfairLock(initialState: false)
+            let resumeOnce: ([NSManagedObjectID: Float]?) -> Void = { value in
                 let isFirst = hasResumed.withLock { resumed -> Bool in
                     guard !resumed else { return false }
                     resumed = true
@@ -389,18 +392,8 @@ extension Search: Searchable {
 
             do {
                 try engine.results(betterThan: 0.005, for: query) { results in
-                    guard let results, !results.isEmpty else {
-                        // Engine found nothing above the threshold — signal no match.
-                        resumeOnce(nil)
-                        return
-                    }
-                    // Flatten all result entries and collect their embedded NSManagedObjectIDs.
-                    // `compactMap` silently skips any entry whose originObject is not an ID
-                    // (e.g. the query object itself, which has originObject == nil).
-                    let ids = results.flatMap { result in
-                        result.textualResults.compactMap { $0.originObject as? NSManagedObjectID }
-                    }
-                    resumeOnce(ids.isEmpty ? nil : ids)
+                    // `nil` / empty results mean nothing scored above the threshold.
+                    resumeOnce(Self.bestScoresByID(in: results ?? []))
                 }
             } catch {
                 // Engine threw (e.g. not filled) — treat as no results.
@@ -409,29 +402,55 @@ extension Search: Searchable {
         }
 
         // If the engine produced no usable IDs, there is nothing to return.
-        guard let objectIDs else { return nil }
+        guard let scoresByID else { return nil }
 
         // Phase B: materialise FeedItem objects on @MainActor.
         //
         // `loadFeedItems(withIDs:)` fetches from the view context, which must only be accessed
         // on the main thread. We are guaranteed to be on @MainActor here because `search(for:)`
-        // is isolated to @MainActor via the Searchable protocol.
-        let matchedItems = storage.loadFeedItems(withIDs: objectIDs)
+        // is isolated to @MainActor via the Searchable protocol. The filter keeps each
+        // object once even if the storage returns it twice.
+        var seenIDs = Set<NSManagedObjectID>()
+        let matchedItems = storage.loadFeedItems(withIDs: Array(scoresByID.keys))
+            .filter { seenIDs.insert($0.objectID).inserted }
         guard !matchedItems.isEmpty else { return nil }
 
-        // Deduplicate by objectID: the engine may return the same item from multiple
-        // Result entries (e.g. when a title matches several scored buckets).
-        // Insertion-order is preserved so the subsequent sort is the only ordering applied.
-        var uniqueFeedItems: [FeedItem] = []
-        var seenObjectIDs = Set<NSManagedObjectID>()
-        for item in matchedItems {
-            if seenObjectIDs.insert(item.objectID).inserted {
-                uniqueFeedItems.append(item)
+        // Best match first. Sorting purely by date (the previous behaviour) threw the
+        // engine's ranking away: with the permissive 0.005 threshold, a weak one-word
+        // match published today was listed above the exact title match from last week.
+        // Items with an equal score stay newest-first, so the order remains predictable.
+        return matchedItems.sorted { lhs, rhs in
+            let lhsScore = scoresByID[lhs.objectID] ?? 0
+            let rhsScore = scoresByID[rhs.objectID] ?? 0
+            guard lhsScore == rhsScore else {
+                return lhsScore > rhsScore
+            }
+            return lhs.publishDate > rhs.publishDate
+        }
+    }
+}
+
+// MARK: - Result scoring
+private extension Search {
+
+    /// Best similarity score per stored item, or `nil` when no result carries an item ID.
+    ///
+    /// Flattens all result entries and collects their embedded NSManagedObjectIDs.
+    /// `originObject as? NSManagedObjectID` silently skips any entry whose
+    /// originObject is not an ID (e.g. the query object itself).
+    /// Deduplication by objectID happens here: the engine may return the
+    /// same item from multiple Result entries (e.g. when a title matches
+    /// several scored buckets) — the item keeps its best score.
+    nonisolated static func bestScoresByID(in results: [SimpleSimilarity.Result]) -> [NSManagedObjectID: Float]? {
+        var scores: [NSManagedObjectID: Float] = [:]
+        for result in results {
+            for textualResult in result.textualResults {
+                guard let objectID = textualResult.originObject as? NSManagedObjectID else {
+                    continue
+                }
+                scores[objectID] = max(scores[objectID] ?? -.infinity, result.quality)
             }
         }
-
-        // Sort newest-first so the caller always receives a predictable, date-ordered list
-        // regardless of the order the engine returned the matches.
-        return uniqueFeedItems.sorted { $0.publishDate > $1.publishDate }
+        return scores.isEmpty ? nil : scores
     }
 }

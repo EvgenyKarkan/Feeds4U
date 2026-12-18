@@ -12,9 +12,9 @@ import CoreData.NSManagedObjectID
 private enum Constants {
     static let recentSearchesKey = "com.ifeed.recentSearches"
     static let maxRecentSearches = 10
-    /// Cap on simultaneous feed parses during a refresh-all. Keeps a large
-    /// library from opening dozens of network requests at once while still
-    /// parallelising enough to be much faster than a sequential refresh.
+    /// Cap on simultaneous feed parses during a refresh-all or an OPML import.
+    /// Keeps a large library from opening dozens of network requests at once
+    /// while still parallelising enough to be much faster than a sequential run.
     static let maxConcurrentRefreshes = 6
 }
 
@@ -96,49 +96,49 @@ extension FeedsInteractor: FeedsInteractorProtocol {
             return (url, feed.objectID)
         }
 
-        guard !targets.isEmpty else {
-            return
+        /// Each child parses its feed off the main thread (the parser fetches and
+        /// parses on background queues) and merges new items via storage's
+        /// background writer, so the refresh runs in parallel.
+        let changedFeedsCount = await countSuccesses(of: targets) { [weak self] target in
+            return await self?.refreshFeed(url: target.url, id: target.id) ?? false
         }
 
-        /// Bounded fan-out: keep at most `maxConcurrentRefreshes` parses in flight,
-        /// starting the next as each finishes. Each child parses its feed off the
-        /// main thread (the parser bridges to a background queue) and merges new
-        /// items via storage's background context, so the refresh runs in parallel.
-        await withTaskGroup(of: Void.self) { group in
-            let limit = min(Constants.maxConcurrentRefreshes, targets.count)
-            var next = 0
+        /// Re-indexing fetches every title and rebuilds the whole fuzzy index, so
+        /// it is requested only when at least one feed really gained items — a
+        /// refresh that found nothing new keeps the current index.
+        if changedFeedsCount > 0 {
+            localSearchService.markIndexDirty()
+        }
+    }
 
-            for _ in 0..<limit {
-                let target = targets[next]
-                next += 1
-                group.addTask { [weak self] in
-                    await self?.refreshFeed(url: target.url, id: target.id)
-                }
+    func importFeeds(from urls: [String]) async -> Int {
+        let targets: [(urlString: String, url: URL)] = urls.compactMap { urlString in
+            guard urlString.isValidURL, let url = URL(string: urlString) else {
+                return nil
             }
-
-            while await group.next() != nil {
-                guard next < targets.count else {
-                    continue
-                }
-                let target = targets[next]
-                next += 1
-                group.addTask { [weak self] in
-                    await self?.refreshFeed(url: target.url, id: target.id)
-                }
-            }
+            return (urlString, url)
         }
 
-        /// New items may have landed across any number of feeds — rebuild the
-        /// search index before the next query.
-        localSearchService.markIndexDirty()
+        /// Uses the stateless `parse(_:)` instead of `startParsingFeed`: the
+        /// delegate-based API supports only one parse at a time, which forced the
+        /// import into a sequential loop (100 feeds = 100 downloads in a row under
+        /// a modal spinner).
+        let addedCount = await countSuccesses(of: targets) { [weak self] target in
+            return await self?.importFeed(urlString: target.urlString, url: target.url) ?? false
+        }
+
+        if addedCount > 0 {
+            localSearchService.markIndexDirty()
+        }
+        return addedCount
     }
 
     func storageSize() async -> Int64 {
-        return storage.storageSizeBytes()
+        return await storage.storageSizeBytes()
     }
 
     func deleteAllData() async {
-        try? storage.clearAllData()
+        try? await storage.clearAllData()
 
         /// The corpus is now empty — the search index must be rebuilt before the
         /// next query.
@@ -148,15 +148,80 @@ extension FeedsInteractor: FeedsInteractorProtocol {
     /// Parses a single feed and merges its items, awaiting the background save.
     /// Failures (network, malformed feed) are swallowed: one bad feed must not
     /// abort the rest of a refresh-all.
-    private func refreshFeed(url: URL, id: NSManagedObjectID) async {
+    ///
+    /// - Returns: `true` when the merge inserted at least one new item.
+    private func refreshFeed(url: URL, id: NSManagedObjectID) async -> Bool {
         guard case .success(let data) = await parser.parse(url) else {
-            return
+            return false
         }
 
-        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-            storage.refreshFeedItems(with: data.items, forFeedWith: id) {
-                continuation.resume()
+        let insertedCount = await withCheckedContinuation { (continuation: CheckedContinuation<Int, Never>) in
+            storage.refreshFeedItems(with: data.items, forFeedWith: id) { insertedCount in
+                continuation.resume(returning: insertedCount)
             }
+        }
+        return insertedCount > 0
+    }
+
+    /// Parses one OPML entry and stores it as a new feed.
+    ///
+    /// - Returns: `true` when the feed was parsed and saved.
+    private func importFeed(urlString: String, url: URL) async -> Bool {
+        guard case .success(let data) = await parser.parse(url) else {
+            return false
+        }
+
+        let feedID = await withCheckedContinuation { (continuation: CheckedContinuation<NSManagedObjectID?, Never>) in
+            storage.importFeed(data, rssURL: urlString) { feedID in
+                continuation.resume(returning: feedID)
+            }
+        }
+        return feedID != nil
+    }
+
+    /// Runs `operation` for every target with at most `maxConcurrentRefreshes`
+    /// in flight, starting the next one as each finishes, and returns how many
+    /// operations reported `true`.
+    ///
+    /// A plain `for target in targets { group.addTask … }` would start every
+    /// download at once — a large library would open dozens of connections and
+    /// compete for bandwidth, so each feed would take longer to arrive.
+    private func countSuccesses<Target: Sendable>(
+        of targets: [Target],
+        operation: @escaping @MainActor @Sendable (Target) async -> Bool
+    ) async -> Int {
+        guard !targets.isEmpty else {
+            return 0
+        }
+
+        return await withTaskGroup(of: Bool.self) { group in
+            let limit = min(Constants.maxConcurrentRefreshes, targets.count)
+            var next = 0
+            var successCount = 0
+
+            for _ in 0..<limit {
+                let target = targets[next]
+                next += 1
+                group.addTask {
+                    return await operation(target)
+                }
+            }
+
+            while let didSucceed = await group.next() {
+                if didSucceed {
+                    successCount += 1
+                }
+
+                guard next < targets.count else {
+                    continue
+                }
+                let target = targets[next]
+                next += 1
+                group.addTask {
+                    return await operation(target)
+                }
+            }
+            return successCount
         }
     }
 
@@ -241,6 +306,13 @@ extension FeedsInteractor: FeedsInteractorProtocol {
     }
 
     func cleanupFolders(existingFeedURLs: Set<String>) {
+        /// An unavailable store makes `loadFeeds()` return `[]`, which would look
+        /// like "every feed was deleted" and permanently strip all folders.
+        /// Folder membership lives in UserDefaults, outside Core Data, so it must
+        /// only be pruned against a feed list that was really read from the store.
+        guard storage.isReady() else {
+            return
+        }
         folderManager.cleanupDeletedFeeds(existingURLs: existingFeedURLs)
     }
 }

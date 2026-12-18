@@ -71,15 +71,21 @@ protocol FeedParsing {
 
 extension FeedParser: FeedParsing {}
 
-/// Factory closure that creates a ``FeedParsing`` instance for a given feed URL.
-typealias FeedParserFactory = @Sendable (URL) -> any FeedParsing
+/// Factory closure that creates a ``FeedParsing`` instance for downloaded feed bytes.
+///
+/// The parser is created from `Data`, not from a URL: downloading is done by the
+/// injected ``FeedFetching`` (see ``FeedFetcher`` for why FeedKit's own URL
+/// download is not used).
+typealias FeedParserFactory = @Sendable (Data) -> any FeedParsing
 
 // MARK: - Parser class
 /// RSS/Atom/JSON feed parser that wraps `FeedKit` and delivers results via ``ParserDelegateProtocol``.
 ///
-/// Parsing runs on a dedicated serial queue (`com.iFeed.parser`) and results are dispatched back to the main actor.
+/// The document is downloaded by an injected ``FeedFetching`` (cancellable, short timeouts, HTTP status
+/// checked), then parsed on a global concurrent queue; results are dispatched back to the main actor.
 /// This class is isolated to the `@MainActor` to ensure thread-safe delegate access and task management.
-/// A ``FeedParserFactory`` closure (injectable for testing) creates the underlying ``FeedParsing`` instance per URL.
+/// A ``FeedParserFactory`` closure (injectable for testing) creates the underlying ``FeedParsing`` instance
+/// for each downloaded document.
 @MainActor
 final class Parser {
     // MARK: - Properties
@@ -88,6 +94,7 @@ final class Parser {
     /// leveraging modern multi-core performance while avoiding UI thread blocking.
     private static let parsingQueue = DispatchQueue.global(qos: .userInitiated)
 
+    private let fetcher: any FeedFetching
     private let parserFactory: FeedParserFactory
     private let continuationBoxFactory: ParseContinuationBoxFactory
 
@@ -101,27 +108,35 @@ final class Parser {
     private(set) weak var delegate: (any ParserDelegateProtocol)?
 
     // MARK: - Init
-    /// `parserFactory` is a stored closure: (URL) -> FeedParsing.
-    /// Each time `beginParsingURL(_:)` is called, this closure is invoked with the URL to produce a fresh parser.
+    /// `fetcher` downloads the feed document. It has no default on purpose: a
+    /// default real fetcher would let a test that forgets to inject a mock hit
+    /// the network. `DIContainer` wires the production ``FeedFetcher``.
     ///
-    /// The `= { FeedParser(URL: $0) }` part is a default argument — if no closure is provided,
-    /// Swift uses this one automatically. `$0` is shorthand for the closure's first parameter (the URL).
-    /// So `Parser()` in production is equivalent to `Parser(parserFactory: { url in FeedParser(URL: url) })`.
+    /// `parserFactory` is a stored closure: (Data) -> FeedParsing.
+    /// Each parse attempt invokes this closure with the downloaded bytes to produce a fresh parser.
+    ///
+    /// The `= { FeedParser(data: $0) }` part is a default argument — if no closure is provided,
+    /// Swift uses this one automatically. `$0` is shorthand for the closure's first parameter (the data).
+    /// So `Parser(fetcher: fetcher)` in production is equivalent to
+    /// `Parser(fetcher: fetcher, parserFactory: { data in FeedParser(data: data) })`.
     ///
     /// `continuationBoxFactory` follows the same pattern for the continuation box —
     /// a fresh box per parse attempt, since a box is single-use (resume-once).
     ///
-    /// Tests pass their own closures — `Parser(parserFactory: { _ in mock })` or
-    /// `Parser(continuationBoxFactory: { boxMock })` — to inject mocks instead.
-    init(parserFactory: @escaping FeedParserFactory = { return FeedParser(URL: $0) },
+    /// Tests pass their own closures — `Parser(fetcher: fetcherMock, parserFactory: { _ in mock })` or
+    /// `Parser(fetcher: fetcherMock, continuationBoxFactory: { boxMock })` — to inject mocks instead.
+    init(fetcher: any FeedFetching,
+         parserFactory: @escaping FeedParserFactory = { return FeedParser(data: $0) },
          continuationBoxFactory: @escaping ParseContinuationBoxFactory = { return ParseContinuationBox() }) {
+        self.fetcher = fetcher
         self.parserFactory = parserFactory
         self.continuationBoxFactory = continuationBoxFactory
     }
 
     /// Automatic cleanup on deinit.
     /// Ensures that if the `Parser` (and its owning Interactor/Module) is dismissed,
-    /// all background work and network requests are immediately stopped to save battery and CPU.
+    /// all background work and network requests are immediately stopped to save battery and CPU —
+    /// cancelling the task cancels the `URLSession` download in ``FeedFetcher``.
     deinit {
         activeTask?.cancel()
     }
@@ -144,33 +159,15 @@ extension Parser: ParserProtocol {
 
         // 4. Create a new managed task.
         //
-        // The injected box owns the continuation so it is resumed exactly once —
-        // either by the parser callback or, when the task is cancelled while
-        // the callback never fires (hung request, inert parser), by the
-        // cancellation handler. This guarantees the continuation can never
-        // leak and a cancelled parse always unblocks immediately.
+        // The injected box owns the parse continuation so it is resumed exactly
+        // once — either by the parser callback or, when the task is cancelled
+        // while the callback never fires (inert parser), by the cancellation
+        // handler. This guarantees the continuation can never leak and a
+        // cancelled parse always unblocks immediately.
         let box = continuationBoxFactory()
+        let fetcher = fetcher
         activeTask = Task { [weak self] in
-            // Bridge FeedKit's closure-based API to a Sendable result.
-            // We run this bridge on the global concurrent queue.
-            let result: Result<ParsedFeedData, any Error>? = await withTaskCancellationHandler {
-                await withCheckedContinuation { continuation in
-                    box.store(continuation)
-
-                    let parser = factory(url)
-                    parser.parseAsync(queue: Self.parsingQueue) { parserResult in
-                        switch parserResult {
-                        case .success(let feed):
-                            box.resume(returning: .success(ParsedFeedData(parsedFeed: feed)))
-                        case .failure(let error):
-                            box.resume(returning: .failure(error))
-                        }
-                    }
-                }
-            } onCancel: {
-                /// A `nil` result marks cancellation — see step 5.
-                box.resume(returning: nil)
-            }
+            let result = await Self.fetchAndParse(url, fetcher: fetcher, parserFactory: factory, box: box)
 
             // 5. Check for cancellation before delivering results.
             // `result == nil` means the cancellation handler resumed the bridge.
@@ -206,14 +203,48 @@ extension Parser: ParserProtocol {
     /// never interfere. The box is resumed exactly once: by FeedKit's callback or,
     /// on cancellation, by the cancellation handler.
     func parse(_ url: URL) async -> Result<ParsedFeedData, any Error> {
-        let box = continuationBoxFactory()
-        let factory = parserFactory
+        let result = await Self.fetchAndParse(
+            url,
+            fetcher: fetcher,
+            parserFactory: parserFactory,
+            box: continuationBoxFactory()
+        )
+        return result ?? .failure(CancellationError())
+    }
+}
 
-        let result: Result<ParsedFeedData, any Error>? = await withTaskCancellationHandler {
+// MARK: - Private
+private extension Parser {
+
+    /// Downloads and parses one feed; shared by ``beginParsingURL(_:)`` and ``parse(_:)``.
+    ///
+    /// - Returns: The parse result, or `nil` when the task was cancelled — during
+    ///   the download (the request is cancelled with the task) or while FeedKit
+    ///   was parsing (the cancellation handler resumes `box` with `nil`).
+    static func fetchAndParse(_ url: URL,
+                              fetcher: any FeedFetching,
+                              parserFactory: @escaping FeedParserFactory,
+                              box: any ParseContinuationBoxing) async -> Result<ParsedFeedData, any Error>? {
+        let data: Data
+        do {
+            data = try await fetcher.data(from: url)
+        } catch {
+            /// A cancelled download throws `CancellationError` or
+            /// `URLError(.cancelled)`; both mean "cancelled", not "failed".
+            return Task.isCancelled ? nil : .failure(error)
+        }
+
+        guard !Task.isCancelled else {
+            return nil
+        }
+
+        // Bridge FeedKit's closure-based API to a Sendable result.
+        // FeedKit parses on the global concurrent queue.
+        return await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
                 box.store(continuation)
 
-                let parser = factory(url)
+                let parser = parserFactory(data)
                 parser.parseAsync(queue: Self.parsingQueue) { parserResult in
                     switch parserResult {
                     case .success(let feed):
@@ -224,15 +255,10 @@ extension Parser: ParserProtocol {
                 }
             }
         } onCancel: {
+            /// A `nil` result marks cancellation.
             box.resume(returning: nil)
         }
-
-        return result ?? .failure(CancellationError())
     }
-}
-
-// MARK: - Private
-private extension Parser {
     /// Atomic completion handler.
     /// Safely cleans up the `activeTask` reference only if it still belongs to this
     /// specific parse version, ensuring we don't nil out a newer Task started in the meantime.

@@ -16,15 +16,19 @@ struct ArticleReaderViewState {
     let isDarkMode: Bool
     let hasArticleURL: Bool
     let isSummarizationAvailable: Bool
+    /// Syntax-highlighting script the view injects at document end, or
+    /// `nil` when the article has no code (see `ReaderHTMLTemplate.highlightingScript(for:)`).
+    let highlightingScript: String?
 
     // MARK: - Init
     init(title: String, fullHTML: String, baseURL: URL? = nil, isDarkMode: Bool,
-         hasArticleURL: Bool, isSummarizationAvailable: Bool) {
+         hasArticleURL: Bool, isSummarizationAvailable: Bool, highlightingScript: String? = nil) {
         self.title = title
         self.fullHTML = fullHTML
         self.baseURL = baseURL
         self.isDarkMode = isDarkMode
         self.hasArticleURL = hasArticleURL
         self.isSummarizationAvailable = isSummarizationAvailable
+        self.highlightingScript = highlightingScript
     }
 }

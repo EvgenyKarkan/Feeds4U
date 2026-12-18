@@ -97,15 +97,19 @@ extension FeedItemsWireframe: @MainActor FeedItemsWireframeProtocol {
             configuration: SFSafariViewController.Configuration()
         )
 
-        let zoomOptions = UIViewController.Transition.ZoomOptions()
-        zoomOptions.dimmingVisualEffect = UIBlurEffect(style: .systemUltraThinMaterial)
+        /// The zoom transition exists only on iOS 18+; iOS 17 keeps the default
+        /// modal presentation.
+        if #available(iOS 18.0, *) {
+            let zoomOptions = UIViewController.Transition.ZoomOptions()
+            zoomOptions.dimmingVisualEffect = UIBlurEffect(style: .systemUltraThinMaterial)
 
-        // Capture the cell weakly: the zoom provider is retained by Safari for the
-        // whole presentation, so a strong capture would pin the cell and block its
-        // reuse. If the row is recycled while Safari is up, the provider simply
-        // returns nil and the dismissal falls back to a non-zoom transition.
-        safariVC.preferredTransition = .zoom(options: zoomOptions) { [weak cell] _ in
-            return cell
+            // Capture the cell weakly: the zoom provider is retained by Safari for the
+            // whole presentation, so a strong capture would pin the cell and block its
+            // reuse. If the row is recycled while Safari is up, the provider simply
+            // returns nil and the dismissal falls back to a non-zoom transition.
+            safariVC.preferredTransition = .zoom(options: zoomOptions) { [weak cell] _ in
+                return cell
+            }
         }
 
         controller.presentGuarded(safariVC)

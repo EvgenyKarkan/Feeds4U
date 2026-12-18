@@ -71,6 +71,15 @@ protocol FeedsInteractorProtocol {
     /// (bounded fan-out) so the whole refresh is as fast as the slowest batch.
     func refreshAllFeeds() async
 
+    /// Parses and stores every URL of an OPML import, several feeds at a time.
+    ///
+    /// Invalid URLs and feeds that fail to download, parse or save are counted as
+    /// not added. The search index is marked dirty when anything was added.
+    ///
+    /// - Parameter urls: Feed URLs to import; callers drop already saved ones.
+    /// - Returns: The number of feeds that were added.
+    func importFeeds(from urls: [String]) async -> Int
+
     /// Current on-disk size of the local store, in bytes. Used to label the
     /// "Delete All" action with the cache size it will reclaim.
     func storageSize() async -> Int64

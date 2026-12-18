@@ -204,6 +204,133 @@ struct ParsedFeedItemDataTests {
         #expect(abs(data.publishDate.timeIntervalSince(now)) < 1.0)
     }
 
+    @Test("Atom entry uses the alternate link, not the first link")
+    func testAtomFeedEntryPrefersAlternateLink() throws {
+        // Given — the first link is the comments feed, the article is rel="alternate".
+        let fixture = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <feed xmlns="http://www.w3.org/2005/Atom">
+            <entry>
+                <title>Linked</title>
+                <link rel="replies" href="https://example.com/post/comments.xml" />
+                <link rel="alternate" href="https://example.com/post" />
+                <published>2024-01-01T00:00:00Z</published>
+            </entry>
+        </feed>
+        """
+        let entry = try Self.firstAtomEntry(in: fixture)
+
+        // When
+        let data = try #require(ParsedFeedItemData(atomFeedItem: entry))
+
+        // Then
+        #expect(data.link == "https://example.com/post")
+    }
+
+    @Test("Atom entry without published uses updated and a full-article summary")
+    func testAtomFeedEntryFallsBackToUpdatedAndSummary() throws {
+        // Given — Atom only requires <updated>; many feeds ship <summary> only.
+        let articleText = Self.articleText
+        let fixture = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <feed xmlns="http://www.w3.org/2005/Atom">
+            <entry>
+                <title>Updated only</title>
+                <link href="https://example.com/updated" />
+                <updated>2024-01-01T00:00:00Z</updated>
+                <summary type="html">&lt;p&gt;\(articleText)&lt;/p&gt;</summary>
+            </entry>
+        </feed>
+        """
+        let entry = try Self.firstAtomEntry(in: fixture)
+
+        // When
+        let data = try #require(ParsedFeedItemData(atomFeedItem: entry))
+
+        // Then — a stable date, so the item does not jump to "now" on each refresh.
+        #expect(data.publishDate == Self.expectedDate)
+        #expect(data.htmlContent == "<p>\(articleText)</p>")
+    }
+
+    @Test("Atom entry with a teaser summary has no HTML content")
+    func testAtomFeedEntryIgnoresTeaserSummary() throws {
+        // Given
+        let fixture = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <feed xmlns="http://www.w3.org/2005/Atom">
+            <entry>
+                <title>Teaser</title>
+                <link href="https://example.com/teaser" />
+                <updated>2024-01-01T00:00:00Z</updated>
+                <summary type="html">&lt;p&gt;Short teaser. Read more…&lt;/p&gt;</summary>
+            </entry>
+        </feed>
+        """
+        let entry = try Self.firstAtomEntry(in: fixture)
+
+        // When
+        let data = try #require(ParsedFeedItemData(atomFeedItem: entry))
+
+        // Then — the item opens the full article in Safari instead.
+        #expect(data.htmlContent == nil)
+    }
+
+    @Test("RSS item without content:encoded uses a full-article description")
+    func testRSSFeedItemFallsBackToDescription() throws {
+        // Given
+        let articleText = Self.articleText
+        let fixture = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <rss version="2.0">
+            <channel>
+                <item>
+                    <title>Description only</title>
+                    <link>https://example.com/description</link>
+                    <description>&lt;p&gt;\(articleText)&lt;/p&gt;</description>
+                </item>
+            </channel>
+        </rss>
+        """
+        let feed = try Self.parsedFeed(from: fixture)
+        guard case .rss(let rssFeed) = feed, let item = rssFeed.items?.first else {
+            throw TestFixtureError.unexpectedFeedType
+        }
+
+        // When
+        let data = try #require(ParsedFeedItemData(rssFeedItem: item))
+
+        // Then
+        #expect(data.htmlContent == "<p>\(articleText)</p>")
+    }
+
+    @Test("RSS item with a teaser description has no HTML content")
+    func testRSSFeedItemIgnoresTeaserDescription() throws {
+        // Given — markup (a long image URL) must not count toward the length.
+        let longImageURL = "https://example.com/" + String(repeating: "i", count: 600) + ".png"
+        let fixture = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <rss version="2.0">
+            <channel>
+                <item>
+                    <title>Teaser</title>
+                    <link>https://example.com/teaser</link>
+                    <description>&lt;img src="\(longImageURL)"&gt;&lt;p&gt;Short teaser. Read more…&lt;/p&gt;</description>
+                </item>
+            </channel>
+        </rss>
+        """
+        let feed = try Self.parsedFeed(from: fixture)
+        guard case .rss(let rssFeed) = feed, let item = rssFeed.items?.first else {
+            throw TestFixtureError.unexpectedFeedType
+        }
+
+        // When
+        let data = try #require(ParsedFeedItemData(rssFeedItem: item))
+
+        // Then — the item opens the full article in Safari instead.
+        #expect(data.htmlContent == nil)
+    }
+
     @Test("Fallback to 'now' when JSON Feed publication date is missing")
     func testJSONFeedItemMissingDateFallback() throws {
         // Given: A JSON Feed item with a URL but no publication date
@@ -262,6 +389,12 @@ private extension ParsedFeedItemDataTests {
     // All fixtures use 2024-01-01T00:00:00Z so date expectations stay readable.
     static let expectedDate = Date(timeIntervalSince1970: 1_704_067_200)
 
+    /// Plain text long enough to count as a whole article, not a teaser.
+    static let articleText = String(
+        repeating: "Full article sentence. ",
+        count: ParsedFeedItemData.minimumSummaryArticleLength / 10
+    )
+
     // Parses an inline fixture through FeedKit so tests exercise the concrete
     // RSSFeedItem, AtomFeedEntry, and JSONFeedItem values used in production.
     static func parsedFeed(from fixture: String) throws -> FeedKit.Feed {
@@ -296,6 +429,13 @@ private extension ParsedFeedItemDataTests {
         }
 
         return try #require(atomFeed.entries?[index])
+    }
+    static func firstAtomEntry(in fixture: String) throws -> AtomFeedEntry {
+        let feed = try parsedFeed(from: fixture)
+        guard case .atom(let atomFeed) = feed, let entry = atomFeed.entries?.first else {
+            throw TestFixtureError.unexpectedFeedType
+        }
+        return entry
     }
 
     static func jsonFeedItem(at index: Int) throws -> JSONFeedItem {

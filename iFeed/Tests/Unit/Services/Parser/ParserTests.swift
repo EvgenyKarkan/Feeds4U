@@ -21,6 +21,7 @@ struct ParserTests {
     private let sut: Parser
     private let mockFeedParser: FeedParsingMock
     private let delegate: ParserDelegateProtocolMock
+    private let fetcher: FeedFetchingMock
     private let testURL: URL
 
     // MARK: - Init
@@ -28,11 +29,13 @@ struct ParserTests {
     init() throws {
         testURL = try #require(URL(string: "https://example.com/feed"))
 
+        fetcher = Self.makeFetcher()
+
         let mock = FeedParsingMock()
         mockFeedParser = mock
         nonisolated(unsafe) let unsafeMock = mock
 
-        sut = Parser(parserFactory: { _ in unsafeMock })
+        sut = Parser(fetcher: fetcher, parserFactory: { _ in unsafeMock })
 
         delegate = ParserDelegateProtocolMock()
         sut.setDelegate(delegate)
@@ -42,7 +45,7 @@ struct ParserTests {
 
     @Test func setDelegate_setsDelegate() {
         // Given
-        let parser = Parser()
+        let parser = Parser(fetcher: fetcher)
         let newDelegate = ParserDelegateProtocolMock()
 
         // When
@@ -190,13 +193,15 @@ struct ParserTests {
         }
     }
 
-    // MARK: - beginParsingURL — uses factory with correct URL
+    // MARK: - beginParsingURL — downloads through the injected fetcher
 
-    @Test func beginParsingURL_passesURLToFactory() async throws {
+    @Test func beginParsingURL_passesURLToFetcherAndDataToFactory() async throws {
         // Given
-        let box = URLBox()
-        let parser = Parser(parserFactory: { url in
-            box.url = url
+        let body = Data("<rss/>".utf8)
+        fetcher._data.implementation = .returns(body)
+        let box = DataBox()
+        let parser = Parser(fetcher: fetcher, parserFactory: { data in
+            box.data = data
             return FeedParsingMock()
         })
         parser.setDelegate(delegate)
@@ -207,9 +212,71 @@ struct ParserTests {
 
         // Then
         await fulfillment {
-            box.url != nil
+            box.data != nil
         }
-        #expect(box.url == expectedURL)
+        #expect(fetcher._data.lastInvocation == expectedURL)
+        #expect(box.data == body)
+    }
+
+    // MARK: - fetch failure
+
+    @Test func beginParsingURL_whenFetchFails_callsDidFailWithoutParsing() async {
+        // Given
+        fetcher._data.implementation = .throws(URLError(.notConnectedToInternet))
+
+        // When
+        sut.beginParsingURL(testURL)
+
+        // Then
+        await fulfillment {
+            MainActor.assumeIsolated {
+                delegate._didFailParsingFeed.callCount > 0
+            }
+        }
+        #expect(delegate._didFailParsingFeed.lastInvocation is URLError)
+        #expect(mockFeedParser._parseAsync.callCount == 0)
+        #expect(delegate._didEndParsingFeed.callCount == 0)
+    }
+
+    @Test func parseAsync_whenFetchFails_returnsFailure() async {
+        // Given
+        fetcher._data.implementation = .throws(URLError(.timedOut))
+
+        // When
+        let result = await sut.parse(testURL)
+
+        // Then
+        guard case .failure(let error) = result else {
+            Issue.record("Expected a failure result when the download fails")
+            return
+        }
+        #expect(error is URLError)
+    }
+
+    // MARK: - cancellation during download
+
+    @Test func cancelParsing_duringDownload_callsDidCancelWithoutParsing() async {
+        // Given — a download that only ends when its task is cancelled.
+        nonisolated(unsafe) var downloadStarted = false
+        fetcher._data.implementation = .invokes { _ in
+            downloadStarted = true
+            try await Task.sleep(for: .seconds(30))
+            return Data()
+        }
+        sut.beginParsingURL(testURL)
+        await fulfillment { downloadStarted }
+
+        // When
+        sut.cancelParsing()
+
+        // Then — the cancel is reported, not turned into a "download failed" error.
+        await fulfillment {
+            MainActor.assumeIsolated {
+                delegate._didCancelParsingFeed.callCount == 1
+            }
+        }
+        #expect(delegate._didFailParsingFeed.callCount == 0)
+        #expect(mockFeedParser._parseAsync.callCount == 0)
     }
 
     // MARK: - beginParsingURL — calls didStartParsingFeed
@@ -229,7 +296,7 @@ struct ParserTests {
 
     @Test func beginParsingURL_withNilDelegate_doesNotCrash() {
         // Given
-        let parser = Parser(parserFactory: { _ in FeedParsingMock() })
+        let parser = Parser(fetcher: fetcher, parserFactory: { _ in FeedParsingMock() })
 
         // When / Then — no crash
         parser.beginParsingURL(testURL)
@@ -259,6 +326,7 @@ struct ParserTests {
         nonisolated(unsafe) let unsafeParserMock = feedParsingMock
         let unsafeBox = box
         let parser = Parser(
+            fetcher: fetcher,
             parserFactory: { _ in unsafeParserMock },
             continuationBoxFactory: { unsafeBox }
         )
@@ -303,6 +371,7 @@ struct ParserTests {
         nonisolated(unsafe) let unsafeParserMock = feedParsingMock
         let unsafeBox = box
         let parser = Parser(
+            fetcher: fetcher,
             parserFactory: { _ in unsafeParserMock },
             continuationBoxFactory: { unsafeBox }
         )
@@ -370,7 +439,7 @@ struct ParserTests {
             return callCount == 1 ? unsafeMockA : unsafeMockB
         }
 
-        let parser = Parser(parserFactory: factory)
+        let parser = Parser(fetcher: fetcher, parserFactory: factory)
         parser.setDelegate(delegate)
 
         // When
@@ -415,7 +484,7 @@ struct ParserTests {
         }
 
         nonisolated(unsafe) let unsafeMock = mock
-        var parserInstance: Parser? = Parser(parserFactory: { _ in unsafeMock })
+        var parserInstance: Parser? = Parser(fetcher: fetcher, parserFactory: { _ in unsafeMock })
         parserInstance?.setDelegate(delegate)
 
         // When
@@ -454,7 +523,7 @@ struct ParserTests {
 
         nonisolated(unsafe) let unsafeMock = mock
         let parsers = (0..<iterationCount).map { _ in
-            let parser = Parser(parserFactory: { _ in unsafeMock })
+            let parser = Parser(fetcher: fetcher, parserFactory: { _ in unsafeMock })
             parser.setDelegate(delegate)
             return parser
         }
@@ -483,6 +552,14 @@ struct ParserTests {
 
 private extension ParserTests {
 
+    /// A fetcher that answers every download with an empty body; the FeedKit
+    /// mock then decides the parse result.
+    static func makeFetcher() -> FeedFetchingMock {
+        let fetcher = FeedFetchingMock()
+        fetcher._data.implementation = .returns(Data())
+        return fetcher
+    }
+
     func fulfillment(timeout: TimeInterval = 2, condition: @escaping @Sendable () -> Bool) async {
         let deadline = Date().addingTimeInterval(timeout)
         while !condition() && Date() < deadline {
@@ -506,8 +583,8 @@ private extension ParserTests {
     """
 }
 
-// MARK: - URLBox
+// MARK: - DataBox
 
-private final class URLBox: @unchecked Sendable {
-    var url: URL?
+private final class DataBox: @unchecked Sendable {
+    var data: Data?
 }

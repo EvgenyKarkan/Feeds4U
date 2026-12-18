@@ -323,52 +323,80 @@ final class FeedsStressUITests: FeedsUITestCase {
         switch Int.random(in: 0..<9, using: &rng) {
         case 0:
             feedsTable.swipeDown(velocity: .fast) // pull-to-refresh
-
         case 1 where trashButton.exists:
-            trashButton.tap() // trash menu
-            if Bool.random(using: &rng) {
-                tapSoftMenuItem(Labels.editMode)
-            } else {
-                let deleteAll = app.descendants(matching: .any)
-                    .matching(NSPredicate(format: "label BEGINSWITH %@", "\(Labels.deleteAll) ("))
-                    .firstMatch
-                if deleteAll.waitForExistence(timeout: 4) {
-                    deleteAll.tap()
-                    if app.alerts.buttons[Labels.cancel].waitForExistence(timeout: 2) {
-                        app.alerts.buttons[Labels.cancel].tap() // never wipe — keep churning
-                    }
-                }
-            }
-
+            openTrashMenuAndBackOut()
         case 2:
-            addButton.tap() // add menu → enter-feed alert → junk → cancel
-            tapSoftMenuItem(Labels.enterNewFeedMenu)
-            if alertTextField.waitForExistence(timeout: 2) {
-                alertTextField.typeText(randomJunk())
-                if app.alerts.buttons[Labels.cancel].exists {
-                    app.alerts.buttons[Labels.cancel].tap()
-                }
-            }
-
+            typeJunkIntoAddFeedAlert()
         case 3:
-            let cell = feedCell(feedTitles.randomElement(using: &rng) ?? "Swift Blog")
-            if cell.exists { cell.tap() } // navigate into items
-
+            feedCellIfPresent()?.tap() // navigate into items
         case 4 where searchButton.exists:
-            openSearchInput() // search with garbage
-            if alertTextField.exists {
-                alertTextField.typeText(randomJunk())
-                if app.alerts.buttons[Labels.search].exists {
-                    app.alerts.buttons[Labels.search].tap()
-                }
-            }
-
+            searchWithJunk()
         case 5:
-            let cell = feedCell(feedTitles.randomElement(using: &rng) ?? "Swift Blog")
-            if cell.exists { cell.swipeLeft() } // reveal swipe actions
-
+            feedCellIfPresent()?.swipeLeft() // reveal swipe actions
         default:
             performRandomGesture(on: window)
+        }
+    }
+
+    /// Trash menu → either Edit mode or "Delete All", whose confirmation is
+    /// always cancelled — never wipe, keep churning.
+    private func openTrashMenuAndBackOut() {
+        trashButton.tap()
+
+        guard !Bool.random(using: &rng) else {
+            tapSoftMenuItem(Labels.editMode)
+            return
+        }
+
+        let deleteAll = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "label BEGINSWITH %@", "\(Labels.deleteAll) ("))
+            .firstMatch
+        guard deleteAll.waitForExistence(timeout: 4) else {
+            return
+        }
+
+        deleteAll.tap()
+        if app.alerts.buttons[Labels.cancel].waitForExistence(timeout: 2) {
+            app.alerts.buttons[Labels.cancel].tap()
+        }
+    }
+
+    /// Add menu → enter-feed alert → junk → cancel.
+    private func typeJunkIntoAddFeedAlert() {
+        addButton.tap()
+        tapSoftMenuItem(Labels.enterNewFeedMenu)
+
+        guard alertTextField.waitForExistence(timeout: 2) else {
+            return
+        }
+
+        alertTextField.typeText(randomJunk())
+        tapAlertButtonIfPresent(Labels.cancel)
+    }
+
+    /// Search with garbage input.
+    private func searchWithJunk() {
+        openSearchInput()
+
+        guard alertTextField.exists else {
+            return
+        }
+
+        alertTextField.typeText(randomJunk())
+        tapAlertButtonIfPresent(Labels.search)
+    }
+
+    /// A random seeded feed's cell, or `nil` when it is not on screen.
+    private func feedCellIfPresent() -> XCUIElement? {
+        let cell = feedCell(feedTitles.randomElement(using: &rng) ?? "Swift Blog")
+        return cell.exists ? cell : nil
+    }
+
+    /// Best-effort alert-button tap, never asserting.
+    private func tapAlertButtonIfPresent(_ label: String) {
+        let button = app.alerts.buttons[label]
+        if button.exists {
+            button.tap()
         }
     }
 

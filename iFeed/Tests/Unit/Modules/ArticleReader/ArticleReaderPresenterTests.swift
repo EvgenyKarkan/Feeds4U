@@ -105,6 +105,7 @@ struct ArticleReaderPresenterTests {
         let viewState = view._configureInitialState.lastInvocation
         let expectedHTML = ReaderHTMLTemplate.wrapInReaderTemplate(testHTML, title: testTitle, isDarkMode: false)
         #expect(viewState?.fullHTML == expectedHTML)
+        #expect(viewState?.highlightingScript == ReaderHTMLTemplate.highlightingScript(for: testHTML))
     }
 
     @Test func onViewDidLoad_whenDarkMode_passesCorrectTheme() {
@@ -299,6 +300,47 @@ struct ArticleReaderPresenterTests {
         #expect(view._renderSummary.callCount == 0)
         #expect(view._showSummaryError.callCount == 1)
         #expect(view._setSummaryLoading.lastInvocation == false)
+    }
+
+    @Test func onViewWillDisappear_whenLeaving_cancelsSummaryWithoutError() async throws {
+        // Given — a summary stream that never finishes on its own.
+        nonisolated(unsafe) var streamTerminated = false
+        let stream = AsyncThrowingStream<ArticleSummary, any Error> { continuation in
+            continuation.onTermination = { _ in
+                streamTerminated = true
+            }
+        }
+        interactor._summarize.implementation = .returns(stream)
+        sut.onSummarizeTapped()
+        let task = sut.summarizationTask
+
+        // When
+        sut.onViewWillDisappear(isLeaving: true)
+        await task?.value
+
+        // Then — generation is stopped and no error is shown for a screen that left.
+        #expect(streamTerminated)
+        #expect(view._showSummaryError.callCount == 0)
+        #expect(sut.summarizationTask == nil)
+    }
+
+    @Test func onViewWillDisappear_whenNotLeaving_keepsSummaryRunning() async throws {
+        // Given — e.g. the share sheet covers the reader.
+        let stream = AsyncThrowingStream<ArticleSummary, any Error> { continuation in
+            continuation.yield(ArticleSummary(summary: "Done", keyPoints: []))
+            continuation.finish()
+        }
+        interactor._summarize.implementation = .returns(stream)
+        sut.onSummarizeTapped()
+        let task = sut.summarizationTask
+
+        // When
+        sut.onViewWillDisappear(isLeaving: false)
+        await task?.value
+
+        // Then
+        #expect(view._renderSummary.callCount == 1)
+        #expect(view._showSummaryError.callCount == 0)
     }
 
     @Test func onSummarizeTapped_whileInFlight_ignoresSecondTap() async throws {

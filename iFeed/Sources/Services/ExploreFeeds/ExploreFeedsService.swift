@@ -76,16 +76,28 @@ protocol ExploreFeedsServiceProtocol {
 /// Discovers RSS/Atom feeds on webpages via the FeedSearch.dev API.
 ///
 /// Uses an ephemeral `URLSession` (no persistent cookies/cache) with a 30-second timeout.
+///
+/// - Note: The Explore flow currently goes through the Cloudflare-bypass web view
+///   (`CloudflareBypassInteractor`); this service is only reachable through
+///   `FeedsInteractor.exploreFeeds(on:completion:)`.
 /// Both the session and `JSONDecoder` are reused across requests for connection pooling
 /// and reduced allocation overhead.
 final class ExploreFeedsService: @unchecked Sendable {
 
     // MARK: - Private Properties
 
-    /// Ephemeral session — no disk cache, waits for connectivity, 30s timeout.
-    private lazy var session: URLSession = {
+    /// Ephemeral session — no disk cache, 30s timeout.
+    ///
+    /// `waitsForConnectivity` is `false`: when it is `true`, an offline request
+    /// does not fail — it waits up to `timeoutIntervalForResource` (7 days by
+    /// default) for a connection, so the caller's spinner never went away.
+    ///
+    /// A `let` set in `init`, not a `lazy var`: this `@unchecked Sendable` class
+    /// is used from concurrent tasks, and lazy initialisation is not thread-safe
+    /// (two first calls could each create a session).
+    private let session: URLSession = {
         let configuration = URLSessionConfiguration.ephemeral
-        configuration.waitsForConnectivity = true
+        configuration.waitsForConnectivity = false
         configuration.timeoutIntervalForRequest = 30
         return URLSession(configuration: configuration)
     }()
@@ -131,12 +143,7 @@ extension ExploreFeedsService: ExploreFeedsServiceProtocol {
     /// - Throws: `ExploreFeedsError.invalidURL` if the URL is empty or malformed,
     ///           `.endpoint` on network failure, `.dataDecoding` if the response can't be parsed
     func searchFeeds(on webPage: String) async throws -> ExploreFeedsDTO {
-        guard !webPage.isEmpty else {
-            throw ExploreFeedsError.invalidURL
-        }
-
-        guard let encodedWebPage = webPage.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
-              let url = URL(string: "https://feedsearch.dev/api/v1/search?url=\(encodedWebPage)") else {
+        guard let url = FeedSearchEndpoint.url(for: webPage) else {
             throw ExploreFeedsError.invalidURL
         }
 

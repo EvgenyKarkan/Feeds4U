@@ -58,7 +58,8 @@ extension ArticleReaderPresenter: ArticleReaderViewDelegate {
             baseURL: interactor.articleURL,
             isDarkMode: interactor.isDarkMode,
             hasArticleURL: interactor.articleURL != nil,
-            isSummarizationAvailable: interactor.isSummarizationAvailable
+            isSummarizationAvailable: interactor.isSummarizationAvailable,
+            highlightingScript: ReaderHTMLTemplate.highlightingScript(for: interactor.htmlContent)
         )
 
         view?.configureInitialState(with: viewState)
@@ -71,6 +72,19 @@ extension ArticleReaderPresenter: ArticleReaderViewDelegate {
 
     func onViewWillAppear() {
         view?.applyThemeChange(isDarkMode: interactor.isDarkMode)
+    }
+
+    /// Stops a running summary when the reader goes away.
+    ///
+    /// The summarization task holds the presenter strongly for the whole stream,
+    /// so without the cancel the on-device model would keep generating text that
+    /// nobody will see. Cancelling the task terminates the stream, whose
+    /// `onTermination` cancels the generation itself.
+    func onViewWillDisappear(isLeaving: Bool) {
+        guard isLeaving else {
+            return
+        }
+        summarizationTask?.cancel()
     }
 
     func onToggleThemeTapped() {
@@ -135,21 +149,39 @@ extension ArticleReaderPresenter: ArticleReaderViewDelegate {
                     }
                 }
 
-                // Flush the final snapshot if it was throttled.
-                if let pendingSnapshot {
-                    self.view?.renderSummary(pendingSnapshot)
+                // A cancelled stream just ends without an error. The reader is
+                // leaving, so there is nothing to flush and no error to show.
+                guard !Task.isCancelled else {
+                    return
                 }
 
-                // A stream that produced nothing still has to clear the spinner.
-                if !didRenderFirstSnapshot {
-                    self.view?.setSummaryLoading(false)
-                    self.view?.showSummaryError()
-                }
+                self.finishSummary(pendingSnapshot: pendingSnapshot, didRenderFirstSnapshot: didRenderFirstSnapshot)
             } catch {
+                guard !Task.isCancelled else {
+                    return
+                }
                 self.logger.error("Article summarization failed: \(String(describing: error), privacy: .public)")
                 self.view?.setSummaryLoading(false)
                 self.view?.showSummaryError()
             }
+        }
+    }
+}
+
+// MARK: - Summary completion
+private extension ArticleReaderPresenter {
+
+    /// Called once the summary stream has ended normally (not cancelled).
+    func finishSummary(pendingSnapshot: ArticleSummary?, didRenderFirstSnapshot: Bool) {
+        // Flush the final snapshot if it was throttled.
+        if let pendingSnapshot {
+            view?.renderSummary(pendingSnapshot)
+        }
+
+        // A stream that produced nothing still has to clear the spinner.
+        if !didRenderFirstSnapshot {
+            view?.setSummaryLoading(false)
+            view?.showSummaryError()
         }
     }
 }

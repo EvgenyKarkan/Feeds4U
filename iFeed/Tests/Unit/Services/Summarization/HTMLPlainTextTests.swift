@@ -133,4 +133,53 @@ struct HTMLPlainTextTests {
         // Then
         #expect(text.isEmpty)
     }
+
+    // MARK: - Entity order
+
+    @Test func extract_decodesEscapedAmpersandEntityOnlyOnce() {
+        // Given — the literal text "&lt;" written in HTML.
+        let html = "<p>Write &amp;lt; for a less-than sign</p>"
+
+        // When
+        let text = HTMLPlainText.extract(from: html)
+
+        // Then — never double-decoded into "<".
+        #expect(text == "Write &lt; for a less-than sign")
+    }
+
+    // MARK: - Clip boundaries
+
+    @Test func extract_whenClipCutsAScript_dropsTheScriptCode() {
+        // Given — a script that starts inside the clip window and ends after it.
+        let html = "<p>Intro text</p><script>" + String(repeating: "var x = 1; ", count: 2_000) + "</script><p>Tail</p>"
+
+        // When
+        let text = HTMLPlainText.extract(from: html, maxLength: 100)
+
+        // Then — no JavaScript leaks into the text sent to the model.
+        #expect(text.hasPrefix("Intro text"))
+        #expect(!text.contains("var x"))
+    }
+
+    @Test func extract_whenClipLeavesNoText_usesTheWholeDocument() {
+        // Given — a big inline style fills the clip window before the body text.
+        let html = "<style>" + String(repeating: ".a{color:red}", count: 2_000) + "</style><p>Real article body</p>"
+
+        // When
+        let text = HTMLPlainText.extract(from: html, maxLength: 100)
+
+        // Then
+        #expect(text == "Real article body")
+    }
+
+    @Test func extract_withStrayLessThanInFullDocument_keepsTheText() {
+        // Given — not clipped, so a trailing "<" with no ">" is text, not a cut tag.
+        let html = "Plain text: 5 < 6 is true"
+
+        // When
+        let text = HTMLPlainText.extract(from: html)
+
+        // Then
+        #expect(text == html)
+    }
 }

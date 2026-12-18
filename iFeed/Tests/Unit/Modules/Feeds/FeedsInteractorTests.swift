@@ -117,7 +117,7 @@ struct FeedsInteractorTests {
     private func stubSuccessfulRefresh() {
         parser._parse.implementation = .returns(.success(makeParsedFeedData()))
         storage._refreshFeedItems.implementation = .uncheckedInvokes { _, _, completion in
-            completion()
+            completion(1)
         }
     }
 
@@ -182,7 +182,7 @@ struct FeedsInteractorTests {
             return calls == 1 ? .failure(RefreshError.boom) : .success(self.makeParsedFeedData())
         }
         storage._refreshFeedItems.implementation = .uncheckedInvokes { _, _, completion in
-            completion()
+            completion(1)
         }
 
         // When
@@ -663,6 +663,7 @@ struct FeedsInteractorTests {
     @Test func cleanupFolders_delegatesToFolderManager() {
         // Given
         let urls: Set<String> = [testRSSURL]
+        storage._isReady.implementation = .returns(true)
 
         // When
         sut.cleanupFolders(existingFeedURLs: urls)
@@ -670,6 +671,70 @@ struct FeedsInteractorTests {
         // Then
         #expect(folders._cleanupDeletedFeeds.callCount == 1)
         #expect(folders._cleanupDeletedFeeds.lastInvocation == urls)
+    }
+
+    @Test func cleanupFolders_beforeStoreIsLoaded_keepsFolderAssignments() {
+        // Given — the store is still loading, so the feed list is empty, not real.
+        storage._isReady.implementation = .returns(false)
+
+        // When
+        sut.cleanupFolders(existingFeedURLs: [])
+
+        // Then — an empty list must not be taken as "every feed was deleted".
+        #expect(folders._cleanupDeletedFeeds.callCount == 0)
+    }
+
+    // MARK: - importFeeds
+
+    @Test func importFeeds_importsEveryValidURLAndCountsSuccesses() async {
+        // Given — two valid URLs (one fails to parse) and one invalid URL.
+        enum ImportError: Error { case boom }
+        parser._parse.implementation = .uncheckedInvokes { url in
+            if url.absoluteString == "https://bad.com/feed" {
+                return .failure(ImportError.boom)
+            }
+            return .success(ParsedFeedData(title: "Feed", summary: nil, items: []))
+        }
+        stubStorageImportFeed()
+
+        // When
+        let added = await sut.importFeeds(from: ["https://ok.com/feed", "https://bad.com/feed", "not a url"])
+
+        // Then — the invalid URL never reaches the parser; only the good feed is saved.
+        #expect(added == 1)
+        #expect(parser._parse.callCount == 2)
+        #expect(storage._importFeed.callCount == 1)
+        #expect(storage._importFeed.lastInvocation?.1 == "https://ok.com/feed")
+    }
+
+    @Test func importFeeds_withNoURLs_returnsZero() async {
+        // Given
+        let urls: [String] = []
+
+        // When
+        let added = await sut.importFeeds(from: urls)
+
+        // Then
+        #expect(added == 0)
+        #expect(parser._parse.callCount == 0)
+    }
+
+    @Test func refreshAllFeeds_whenNothingWasInserted_keepsTheSearchIndex() async {
+        // Given — every merge reports zero new items.
+        storage._loadFeeds.implementation = .uncheckedInvokes { [makeFeed] in
+            [makeFeed("https://a.com/feed", "A")]
+        }
+        parser._parse.implementation = .returns(.success(makeParsedFeedData()))
+        storage._refreshFeedItems.implementation = .uncheckedInvokes { _, _, completion in
+            completion(0)
+        }
+
+        // When
+        await sut.refreshAllFeeds()
+
+        // Then — no full re-index for a refresh that changed nothing.
+        #expect(storage._refreshFeedItems.callCount == 1)
+        #expect(search._markIndexDirty.callCount == 0)
     }
 
     // MARK: - Recent searches

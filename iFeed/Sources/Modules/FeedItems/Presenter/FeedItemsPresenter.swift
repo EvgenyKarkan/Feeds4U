@@ -75,7 +75,11 @@ extension FeedItemsPresenter: FeedItemsViewDelegate {
 
         interactor.markItemAsReadIfNeeded(item: item)
 
-        if let htmlContent = item.htmlContent, htmlContent.count >= 300 {
+        /// `hasAtLeast(characterCount:)` walks at most 300 characters; `count` walks
+        /// every grapheme of the whole article (often hundreds of KB) on the main
+        /// thread per tap. Characters, not bytes: `utf8.count` would let a Cyrillic
+        /// or CJK teaser of ~100–150 characters pass the "is there a real body?" check.
+        if let htmlContent = item.htmlContent, htmlContent.hasAtLeast(characterCount: 300) {
             wireframe.pushArticleReader(title: item.title, htmlContent: htmlContent, articleURL: url)
         } else if let url {
             wireframe.presentSafari(for: url, zoomingFrom: cell)

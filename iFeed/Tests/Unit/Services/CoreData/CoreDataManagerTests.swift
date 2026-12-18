@@ -563,14 +563,14 @@ struct CoreDataManagerTests {
     // MARK: - Clear All Data
 
     @Test("Clear all data removes everything")
-    func clearAllData() throws {
+    func clearAllData() async throws {
         // Given
         let manager = try Self.makeTemporaryManager()
         let feed = try Self.populateFeed(in: manager)
         _ = try Self.populateFeedItem(in: manager, feed: feed)
 
         // When
-        try manager.clearAllData()
+        try await manager.clearAllData()
 
         // Then
         #expect(try manager.fetchFeeds().count == 0)
@@ -580,21 +580,21 @@ struct CoreDataManagerTests {
     // MARK: - Storage Size
 
     @Test("storageSizeBytes is positive for an on-disk store with data")
-    func storageSizeBytesPositive() throws {
+    func storageSizeBytesPositive() async throws {
         // Given — a real SQLite-backed store with some content.
         let manager = try Self.makeTemporaryManager()
         let feed = try Self.populateFeed(in: manager)
         _ = try Self.populateFeedItem(in: manager, feed: feed)
 
         // When
-        let bytes = manager.storageSizeBytes()
+        let bytes = await manager.storageSizeBytes()
 
         // Then — the file (and/or its WAL) occupies measurable space.
         #expect(bytes > 0)
     }
 
     @Test("deleting data shrinks the reported store size")
-    func storageSizeShrinksOnDelete() throws {
+    func storageSizeShrinksOnDelete() async throws {
         // Given — an on-disk store with a fair amount of content.
         let manager = try Self.makeTemporaryManager()
         for feedIndex in 0..<5 {
@@ -608,11 +608,11 @@ struct CoreDataManagerTests {
                 )
             }
         }
-        let sizeBefore = manager.storageSizeBytes()
+        let sizeBefore = await manager.storageSizeBytes()
 
         // When — clearing everything.
-        try manager.clearAllData()
-        let sizeAfter = manager.storageSizeBytes()
+        try await manager.clearAllData()
+        let sizeAfter = await manager.storageSizeBytes()
 
         // Then — compaction (checkpoint + VACUUM) reclaims the freed pages, so the
         // reported size actually drops rather than staying flat or growing.
@@ -620,7 +620,7 @@ struct CoreDataManagerTests {
     }
 
     @Test("storageSizeBytes is zero for an in-memory store")
-    func storageSizeBytesInMemory() {
+    func storageSizeBytesInMemory() async {
         // Given — an in-memory store has no real file backing.
         let container = NSPersistentContainer(name: "iFeed", managedObjectModel: TestCoreDataModel.shared)
         let description = NSPersistentStoreDescription()
@@ -634,8 +634,11 @@ struct CoreDataManagerTests {
         }
         let manager = CoreDataManager(container: container)
 
-        // When / Then
-        #expect(manager.storageSizeBytes() == 0)
+        // When
+        let bytes = await manager.storageSizeBytes()
+
+        // Then
+        #expect(bytes == 0)
     }
 
     // MARK: - Context Management
@@ -1159,12 +1162,12 @@ struct CoreDataManagerTests {
     // MARK: - Clear all data on empty store
 
     @Test("clearAllData on empty store does not throw")
-    func clearAllDataEmpty() throws {
+    func clearAllDataEmpty() async throws {
         // Given
         let manager = try Self.makeTemporaryManager()
 
         // When / Then — should not throw
-        try manager.clearAllData()
+        try await manager.clearAllData()
         #expect(try manager.fetchFeeds().isEmpty)
     }
 
@@ -1429,13 +1432,10 @@ struct CoreDataManagerTests {
         ]
 
         // When
-        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-            manager.refreshFeedItems(with: incoming, forFeedWith: feed.objectID) {
-                continuation.resume()
-            }
-        }
+        let insertedCount = await Self.refresh(manager, with: incoming, forFeedWith: feed.objectID)
 
         // Then — links are the identity, so assert on them (titles repeat).
+        #expect(insertedCount == 3)
         let links = Set(manager.feedItems(for: feed).map(\.link))
         #expect(links == [
             "https://exist.com",
@@ -1455,14 +1455,62 @@ struct CoreDataManagerTests {
         let duplicated = ParsedFeedItemData(title: "Dup", link: "https://dup.com", publishDate: date, htmlContent: nil)
 
         // When — the same article appears twice in a single parse result.
-        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-            manager.refreshFeedItems(with: [duplicated, duplicated], forFeedWith: feed.objectID) {
-                continuation.resume()
-            }
-        }
+        let insertedCount = await Self.refresh(manager, with: [duplicated, duplicated], forFeedWith: feed.objectID)
 
         // Then
+        #expect(insertedCount == 1)
         #expect(manager.itemCount(for: feed) == 1)
+    }
+
+    @Test("refreshFeedItems matches the republish signature as a title+date pair")
+    func refreshFeedItemsSignatureIsAPair() async throws {
+        // Given — two stored items: A ("Alpha", day 1) and B ("Beta", day 2).
+        let manager = try Self.makeTemporaryManager()
+        let feed = try Self.populateFeed(in: manager)
+        let dayOne = Date(timeIntervalSince1970: 100_000)
+        let dayTwo = Date(timeIntervalSince1970: 200_000)
+        let itemA = try Self.populateFeedItem(in: manager, feed: feed, title: "Alpha", link: "https://a.com")
+        itemA.publishDate = dayOne
+        let itemB = try Self.populateFeedItem(in: manager, feed: feed, title: "Beta", link: "https://b.com")
+        itemB.publishDate = dayTwo
+        try manager.saveViewContext()
+
+        // When — a new article reuses A's title and B's date. Separate title and
+        // date sets would see both as "known" and drop it.
+        let incoming = [
+            ParsedFeedItemData(title: "Alpha", link: "https://new.com", publishDate: dayTwo, htmlContent: nil)
+        ]
+        let insertedCount = await Self.refresh(manager, with: incoming, forFeedWith: feed.objectID)
+
+        // Then
+        #expect(insertedCount == 1)
+        #expect(manager.itemCount(for: feed) == 3)
+    }
+
+    @Test("concurrent refreshes of the same feed insert each item once")
+    func refreshFeedItemsConcurrentMergesDoNotDuplicate() async throws {
+        // Given — the same parse result merged twice at the same time (pull-to-refresh
+        // on the feed list and inside the feed racing each other).
+        let manager = try Self.makeTemporaryManager()
+        let feed = try Self.populateFeed(in: manager)
+        let feedID = feed.objectID
+        let incoming = (0..<20).map { index in
+            ParsedFeedItemData(
+                title: "Item \(index)",
+                link: "https://example.com/\(index)",
+                publishDate: Date(timeIntervalSince1970: TimeInterval(index)),
+                htmlContent: nil
+            )
+        }
+
+        // When
+        async let first = Self.refresh(manager, with: incoming, forFeedWith: feedID)
+        async let second = Self.refresh(manager, with: incoming, forFeedWith: feedID)
+        let insertedCounts = await [first, second]
+
+        // Then — the serialized writer lets only one merge insert the items.
+        #expect(insertedCounts.reduce(0, +) == 20)
+        #expect(manager.itemCount(for: feed) == 20)
     }
 
     @Test("refreshFeedItems completes even when the feed no longer exists")
@@ -1478,18 +1526,28 @@ struct CoreDataManagerTests {
             ParsedFeedItemData(title: "Orphan", link: "https://o.com", publishDate: Date(), htmlContent: nil)
         ]
 
-        // When / Then — the completion must still fire so callers are never stuck.
-        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-            manager.refreshFeedItems(with: incoming, forFeedWith: feedID) {
-                continuation.resume()
-            }
-        }
+        // When — the completion must still fire so callers are never stuck.
+        let insertedCount = await Self.refresh(manager, with: incoming, forFeedWith: feedID)
+
+        // Then
+        #expect(insertedCount == 0)
         #expect(try manager.fetchFeedItems().isEmpty)
     }
 }
 
 // MARK: - Helpers
 private extension CoreDataManagerTests {
+
+    /// Runs `refreshFeedItems` and returns the number of inserted items.
+    static func refresh(_ manager: CoreDataManager,
+                        with items: [ParsedFeedItemData],
+                        forFeedWith feedID: NSManagedObjectID) async -> Int {
+        return await withCheckedContinuation { continuation in
+            manager.refreshFeedItems(with: items, forFeedWith: feedID) { insertedCount in
+                continuation.resume(returning: insertedCount)
+            }
+        }
+    }
 
     /// Directory that contains all temporary SQLite stores created by this test suite.
     ///
